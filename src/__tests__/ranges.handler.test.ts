@@ -92,11 +92,13 @@ describe('set_data_validation', () => {
     expect(writes[0].requests[0].setDataValidation.rule.condition).toEqual({ type: 'BOOLEAN' });
   });
 
-  it('rejects an unknown condition type at the schema', () => {
-    const parsed = z.object(rangeTools.set_data_validation.schema).safeParse({
-      spreadsheet_id: 's', sheet_name: 'Data', range: 'B1:B10', condition: { type: 'IS_NICE' },
-    });
-    expect(parsed.success).toBe(false);
+  it('rejects an unknown or filter-only condition type at the schema', () => {
+    const schema = z.object(rangeTools.set_data_validation.schema);
+    for (const type of ['IS_NICE', 'BLANK', 'TEXT_STARTS_WITH', 'TEXT_NOT_EQ']) {
+      expect(schema.safeParse({
+        spreadsheet_id: 's', sheet_name: 'Data', range: 'B1:B10', condition: { type },
+      }).success).toBe(false);
+    }
   });
 });
 
@@ -176,9 +178,11 @@ describe('basic filter', () => {
 
   it('refuses a validation-only condition type and a non-letter column at the schema', () => {
     const schema = z.object(rangeTools.set_basic_filter.schema);
-    expect(schema.safeParse({
-      spreadsheet_id: 's', sheet_name: 'Data', criteria: [{ column: 'A', condition: { type: 'BOOLEAN' } }],
-    }).success).toBe(false);
+    for (const type of ['BOOLEAN', 'ONE_OF_LIST', 'DATE_BETWEEN', 'TEXT_IS_EMAIL', 'FILTER_EXPRESSION']) {
+      expect(schema.safeParse({
+        spreadsheet_id: 's', sheet_name: 'Data', criteria: [{ column: 'A', condition: { type } }],
+      }).success).toBe(false);
+    }
     expect(schema.safeParse({
       spreadsheet_id: 's', sheet_name: 'Data', criteria: [{ column: 'A1', hidden_values: ['x'] }],
     }).success).toBe(false);

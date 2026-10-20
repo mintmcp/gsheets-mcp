@@ -109,12 +109,14 @@ Notable behaviors:
   take a `condition` of `{type, values}` using the Sheets API
   `ConditionType` names (`ONE_OF_LIST`, `NUMBER_BETWEEN`, `CUSTOM_FORMULA`,
   `BOOLEAN` for a checkbox, ...). A `ONE_OF_RANGE` source may be written
-  `"Tab!A1:A9"`; the leading `=` is added. Google validates which types
-  each feature accepts and how many values they take.
+  `"Tab!A1:A9"`; the leading `=` is added. Each tool's enum lists only the
+  types Google accepts for that feature (validation and filters overlap
+  but differ); Google checks how many values each type takes.
 - **One filter per tab, many views.** `set_basic_filter` replaces the tab's
   filter; `add_filter_view` saves a named view with the same `range`,
   `sort_by` and `criteria` inputs. `get_metadata` lists the basic filter
-  range and each tab's filter views, plus the spreadsheet's named ranges.
+  range and each tab's filter views (by `range`, or by `namedRange` for a
+  view scoped to one), plus the spreadsheet's named ranges.
 - **Append-only inserts.** `insert_rows` uses
   `values:append + INSERT_ROWS`; it cannot insert at an arbitrary index or
   add columns. Use `update_range` for mid-sheet writes, and
