@@ -604,6 +604,7 @@ describe('get_metadata structure', () => {
           filterViews: [
             { filterViewId: 77, title: 'Open', range: { sheetId: 42 } },
             { filterViewId: 78, title: 'Q3', range: { sheetId: 42, startRowIndex: 0, endRowIndex: 9, startColumnIndex: 0, endColumnIndex: 2 } },
+            { filterViewId: 79, title: 'Pricing', namedRangeId: 'nr1' },
           ],
         }],
       });
@@ -620,6 +621,7 @@ describe('get_metadata structure', () => {
     expect(out.sheets[0].filterViews).toEqual([
       { filterViewId: 77, title: 'Open' },
       { filterViewId: 78, title: 'Q3', range: 'A1:B9' },
+      { filterViewId: 79, title: 'Pricing', namedRange: 'Prices' },
     ]);
   });
 

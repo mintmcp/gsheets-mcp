@@ -32,7 +32,7 @@ const METADATA_FIELDS = [
   'properties.title',
   'sheets.properties',
   'sheets.basicFilter.range',
-  'sheets.filterViews(filterViewId,title,range)',
+  'sheets.filterViews(filterViewId,title,range,namedRangeId)',
   'namedRanges',
   'spreadsheetUrl',
 ].join(',');
@@ -58,7 +58,7 @@ interface RawTab {
     };
   };
   basicFilter?: { range?: Partial<GridRangeBounds> };
-  filterViews?: Array<{ filterViewId: number; title: string; range?: Partial<GridRangeBounds> }>;
+  filterViews?: Array<{ filterViewId: number; title: string; range?: Partial<GridRangeBounds>; namedRangeId?: string }>;
 }
 
 interface RawNamedRange {
@@ -78,7 +78,7 @@ interface RawMetadata {
  * Keys are omitted rather than set to undefined: a present key holding
  * undefined still fails outputSchema validation on the client.
  */
-function describeTab(tab: RawTab) {
+function describeTab(tab: RawTab, nameById: Map<string, string>) {
   const { properties: p, basicFilter, filterViews } = tab;
   const grid = p.gridProperties;
   return {
@@ -96,7 +96,9 @@ function describeTab(tab: RawTab) {
       filterViews: filterViews.map((view) => ({
         filterViewId: view.filterViewId,
         title: view.title,
-        ...optionalRange(view.range),
+        ...(view.namedRangeId !== undefined
+          ? { namedRange: nameById.get(view.namedRangeId) ?? view.namedRangeId }
+          : optionalRange(view.range)),
       })),
     }),
   };
@@ -246,7 +248,8 @@ export const readTools = {
             filterViews: z.array(z.object({
               filterViewId: z.number(),
               title: z.string(),
-              range: z.string().optional().describe('A1 range the view covers; absent means the whole tab'),
+              range: z.string().optional().describe('A1 range the view covers; absent with no namedRange means the whole tab'),
+              namedRange: z.string().optional().describe('Name of the named range the view is scoped to, which it follows as that range moves'),
             })).optional().describe('Saved filter views, when any'),
             headers: z.array(z.string()).optional().describe('First row, when include_headers is set'),
           })),
@@ -287,7 +290,8 @@ export const readTools = {
             const allTabs = metadata.sheets || [];
             const listed = allTabs.slice(0, MAX_LISTED_TABS);
             const tabsOmitted = allTabs.length - listed.length;
-            const tabs = listed.map(describeTab);
+            const nameById = new Map((metadata.namedRanges ?? []).map((n) => [n.namedRangeId, n.name]));
+            const tabs = listed.map((tab) => describeTab(tab, nameById));
             const titleById = new Map(allTabs.map((s) => [s.properties.sheetId, s.properties.title]));
             const namedRanges = (metadata.namedRanges ?? []).map((n) => describeNamedRange(n, titleById));
 
