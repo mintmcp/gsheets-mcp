@@ -262,6 +262,8 @@ const GRID_FIELDS =
 /**
  * Asks for a field no cell carries, so every populated cell comes back as
  * `{}` and the response says only which rows and columns hold something.
+ * Google keeps those `{}` cells rather than trimming the row, as a live read
+ * past a blank gap confirms.
  */
 const PRESENCE_FIELDS = 'sheets.data.rowData.values.effectiveValue.errorValue.type';
 
