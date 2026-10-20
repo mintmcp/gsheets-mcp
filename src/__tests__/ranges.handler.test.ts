@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import { rangeTools } from '../tools/ranges.js';
 import { requestContext } from '../auth.js';
 
@@ -91,14 +92,11 @@ describe('set_data_validation', () => {
     expect(writes[0].requests[0].setDataValidation.rule.condition).toEqual({ type: 'BOOLEAN' });
   });
 
-  it('rejects an unknown condition type before sending anything', async () => {
-    const writes = stubSheets();
-    const res = await call('set_data_validation', {
+  it('rejects an unknown condition type at the schema', () => {
+    const parsed = z.object(rangeTools.set_data_validation.schema).safeParse({
       spreadsheet_id: 's', sheet_name: 'Data', range: 'B1:B10', condition: { type: 'IS_NICE' },
     });
-    expect(res.isError).toBe(true);
-    expect(error(res)).toMatch(/condition.type/);
-    expect(writes).toHaveLength(0);
+    expect(parsed.success).toBe(false);
   });
 });
 
@@ -176,14 +174,14 @@ describe('basic filter', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('refuses a validation-only condition type on a filter', async () => {
-    const writes = stubSheets();
-    const res = await call('set_basic_filter', {
+  it('refuses a validation-only condition type and a non-letter column at the schema', () => {
+    const schema = z.object(rangeTools.set_basic_filter.schema);
+    expect(schema.safeParse({
       spreadsheet_id: 's', sheet_name: 'Data', criteria: [{ column: 'A', condition: { type: 'BOOLEAN' } }],
-    });
-    expect(res.isError).toBe(true);
-    expect(error(res)).toMatch(/criteria\[0\].condition.type/);
-    expect(writes).toHaveLength(0);
+    }).success).toBe(false);
+    expect(schema.safeParse({
+      spreadsheet_id: 's', sheet_name: 'Data', criteria: [{ column: 'A1', hidden_values: ['x'] }],
+    }).success).toBe(false);
   });
 
   it('refuses a criterion that neither hides values nor sets a condition', async () => {

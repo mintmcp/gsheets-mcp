@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import { writeTools } from '../tools/write.js';
 import { requestContext } from '../auth.js';
 
@@ -77,12 +78,9 @@ describe('value_input_option', () => {
     expect(sent[0].body.requests[0].updateCells.rows[0].values[0].userEnteredValue).toEqual({ stringValue: 'see docs' });
   });
 
-  it('rejects an unknown option before sending anything', async () => {
-    const sent = stubSheets();
-    const res = await call('update_range', {
+  it('rejects an unknown option at the schema', () => {
+    expect(z.object(writeTools.update_range.schema).safeParse({
       spreadsheet_id: 's', sheet_name: 'Data', range: 'A1', data: [['x']], value_input_option: 'MAGIC',
-    });
-    expect(res.isError).toBe(true);
-    expect(sent).toHaveLength(0);
+    }).success).toBe(false);
   });
 });

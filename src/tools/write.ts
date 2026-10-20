@@ -17,26 +17,10 @@ import {
   NATIVE_SHEET_MIME,
 } from '../lib/office.js';
 
-const VALUE_INPUT_OPTIONS = ['USER_ENTERED', 'RAW'] as const;
-type ValueInputOption = (typeof VALUE_INPUT_OPTIONS)[number];
-
-const valueInputOptionSchema = z.enum(VALUE_INPUT_OPTIONS).optional()
+const valueInputOptionSchema = z.enum(['USER_ENTERED', 'RAW']).optional()
   .describe('How Google parses the values. USER_ENTERED (default) behaves like typing into the sheet: a leading "=" becomes a formula, "01" becomes 1, "2024-01-05" becomes a date. RAW stores every value as the literal string given, so formulas and numbers stay text.');
 
 const USER_ENTERED_NOTE = 'Values are interpreted as user input by default (USER_ENTERED): a leading "=" becomes a formula, and string-typed values like "01" or "1.0" may be coerced. Pass value_input_option "RAW" to store the strings exactly as given.';
-
-/**
- * Handlers are called with already-validated input over MCP, but the enum is
- * checked here too so a direct caller cannot send Google an option it will
- * reject with a bare 400.
- */
-function valueInputOption(option: unknown): ValueInputOption {
-  if (option === undefined) return 'USER_ENTERED';
-  if (!(VALUE_INPUT_OPTIONS as readonly unknown[]).includes(option)) {
-    throw new Error(`value_input_option must be one of ${VALUE_INPUT_OPTIONS.join(', ')}, got ${JSON.stringify(option)}`);
-  }
-  return option as ValueInputOption;
-}
 
 export const writeTools = {
       create_spreadsheet: {
@@ -164,7 +148,7 @@ export const writeTools = {
           data: z.array(z.array(z.string())).describe('Rows to append. Each row is an array of cell values. Formulas like "=SUM(A1:A2)" are supported.'),
           value_input_option: valueInputOptionSchema,
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, data, value_input_option }: any, context: any) => {
+        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, data, value_input_option = 'USER_ENTERED' }: any, context: any) => {
           const { accessToken } = context;
 
           if (!Array.isArray(data) || data.length === 0) {
@@ -172,7 +156,7 @@ export const writeTools = {
           }
 
           const params = new URLSearchParams({
-            valueInputOption: valueInputOption(value_input_option),
+            valueInputOption: value_input_option,
             insertDataOption: 'INSERT_ROWS',
           });
 
@@ -210,14 +194,13 @@ export const writeTools = {
           })).describe('Cell content as text segments, each optionally hyperlinked'),
           value_input_option: valueInputOptionSchema,
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, cell, content, value_input_option }: any, context: any) => {
+        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, cell, content, value_input_option = 'USER_ENTERED' }: any, context: any) => {
           const { accessToken } = context;
 
           if (!content || content.length === 0) {
             throw new Error('Content must have at least one segment');
           }
           const cleanCell = assertSingleCell(cell);
-          const inputOption = valueInputOption(value_input_option);
 
           const hasUrls = content.some((c: any) => c.url);
 
@@ -225,7 +208,7 @@ export const writeTools = {
             // No hyperlinks: the Values API applies the input option itself
             const fullText = content.map((c: any) => c.text).join('');
             const range = `${quoteSheetName(sheet_name)}!${cleanCell}`;
-            const params = new URLSearchParams({ valueInputOption: inputOption });
+            const params = new URLSearchParams({ valueInputOption: value_input_option });
 
             await makeSheetsRequest(
               `/${encodeURIComponent(spreadsheet_id)}/values/${encodeURIComponent(range)}?${params}`,
@@ -296,14 +279,14 @@ export const writeTools = {
           data: z.array(z.array(z.string())).describe('2D array of values. Formulas like "=SUM(A1:A2)" are supported.'),
           value_input_option: valueInputOptionSchema,
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range, data, value_input_option }: any, context: any) => {
+        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range, data, value_input_option = 'USER_ENTERED' }: any, context: any) => {
           const { accessToken } = context;
 
           const cleanRange = assertBareA1Range(range);
           const paddedData = padRaggedRows(data);
 
           const a1Range = `${quoteSheetName(sheet_name)}!${cleanRange}`;
-          const params = new URLSearchParams({ valueInputOption: valueInputOption(value_input_option) });
+          const params = new URLSearchParams({ valueInputOption: value_input_option });
 
           const result = await makeSheetsRequest(
             `/${encodeURIComponent(spreadsheet_id)}/values/${encodeURIComponent(a1Range)}?${params}`,

@@ -140,17 +140,16 @@ describe('insert_rows_or_columns', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('rejects row 0 and a zero count', async () => {
+  it('rejects row 0 in the handler and a zero count at the schema', async () => {
     const writes = stubSheets();
     const zero = await call('insert_rows_or_columns', {
       spreadsheet_id: 's', sheet_name: 'Data', dimension: 'ROWS', start_index: 0, count: 1,
     });
     expect(zero.isError).toBe(true);
-    const none = await call('insert_rows_or_columns', {
-      spreadsheet_id: 's', sheet_name: 'Data', dimension: 'ROWS', start_index: 1, count: 0,
-    });
-    expect(none.isError).toBe(true);
     expect(writes).toHaveLength(0);
+    expect(z.object(structureTools.insert_rows_or_columns.schema).safeParse({
+      spreadsheet_id: 's', sheet_name: 'Data', dimension: 'ROWS', start_index: 1, count: 0,
+    }).success).toBe(false);
   });
 
   it('takes a digit-only string as a row number', async () => {

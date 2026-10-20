@@ -63,6 +63,17 @@ export async function collectStream(
   return { bytes, overflowed };
 }
 
+/** A response body over the byte guard, typed so a caller can retry smaller. */
+export class ResponseTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(
+      `Google API response is too large (over ${Math.round(maxBytes / 1024 / 1024)}MB). `
+      + 'Narrow the request — for get_sheet_data, pass a smaller `range`.',
+    );
+    this.name = 'ResponseTooLargeError';
+  }
+}
+
 /**
  * Parses a JSON body, refusing one over `maxBytes`. `response.json()` buffers
  * the whole body first, which is exactly the failure this guards against.
@@ -76,10 +87,7 @@ export async function readJsonWithLimit(
     throw new Error('Google API response could not be parsed (no body)');
   }
   if (result.overflowed) {
-    throw new Error(
-      `Google API response is too large (over ${Math.round(maxBytes / 1024 / 1024)}MB). `
-      + 'Narrow the request — for get_sheet_data, pass a smaller `range`.',
-    );
+    throw new ResponseTooLargeError(maxBytes);
   }
   try {
     return JSON.parse(new TextDecoder().decode(result.bytes));

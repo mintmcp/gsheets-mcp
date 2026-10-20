@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { readTools } from '../tools/read.js';
+import { commentTools } from '../tools/comments.js';
 import { requestContext } from '../auth.js';
 
 function jsonResponse(body: unknown) {
@@ -11,7 +11,7 @@ function jsonResponse(body: unknown) {
 
 const call = (args: Record<string, unknown>) =>
   requestContext.run({ accessToken: 'test-token' }, () =>
-    (readTools as any).list_comments.handler(args),
+    (commentTools as any).list_comments.handler(args),
   );
 
 const payload = (res: any) => res.structuredContent ?? JSON.parse(res.content[0].text);
@@ -60,6 +60,6 @@ describe('list_comments', () => {
   });
 
   it('is gated on the Drive read scope', () => {
-    expect((readTools as any).list_comments.handler.scope).toBe('https://www.googleapis.com/auth/drive.readonly');
+    expect((commentTools as any).list_comments.handler.scope).toBe('https://www.googleapis.com/auth/drive.readonly');
   });
 });

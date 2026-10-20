@@ -16,7 +16,7 @@
 import { quoteSheetName, a1Range, parseA1Range } from './a1.js';
 import { decodeGrid, type RawRow } from './cells.js';
 import { MAX_CELLS, MAX_OUTPUT_CHARS, truncationFields, type Cell } from './sheetBudget.js';
-import { makeSheetsRequest } from './google.js';
+import { makeSheetsRequest, ResponseTooLargeError } from './google.js';
 
 export const MAX_RESPONSE_COLUMNS = 256;
 
@@ -209,6 +209,7 @@ export async function collectPage(window: SheetWindow, source: RowSource): Promi
   if (window.empty) return { rows };
 
   const chunkCap = Math.max(1, Math.floor(MAX_FETCH_CELLS / window.columns));
+  const fullWidthRows = Math.max(1, Math.floor(MAX_CELLS / window.columns));
   let measured = 0;
   let chars = 0;
   let next = window.startRow;
@@ -217,24 +218,39 @@ export async function collectPage(window: SheetWindow, source: RowSource): Promi
   // the allocated width standing in until the first chunk is back
   const room = () => Math.floor(MAX_CELLS / (measured || window.columns)) - rows.length;
 
+  const fetchChunk = async (count: number) => {
+    const end = next + count - 1;
+    const probe = end < window.scopeEndRow ? 1 : 0;
+    return { count, end, probe, fetched: await source.fetchRows(next, end + probe) };
+  };
+
   while (next <= window.scopeEndRow) {
     if (room() <= 0 || chars >= MAX_OUTPUT_CHARS) return { rows, nextRow: next };
 
     const count = Math.min(room(), chunkCap, window.scopeEndRow - next + 1);
-    const end = next + count - 1;
-    const probe = end < window.scopeEndRow ? 1 : 0;
-    const fetched = await source.fetchRows(next, end + probe);
-    const taken = fetched.slice(0, count);
+    let chunk;
+    try {
+      chunk = await fetchChunk(count);
+    } catch (err) {
+      // Sized by rows narrower than these turned out to be: retry once at
+      // the size the allocated width allows, which is what the first chunk used
+      if (!(err instanceof ResponseTooLargeError) || count <= fullWidthRows) throw err;
+      chunk = await fetchChunk(fullWidthRows);
+    }
+    const { end, probe, fetched } = chunk;
+    const taken = fetched.slice(0, chunk.count);
     rows.push(...taken);
     measured = Math.max(measured, widest(taken));
     chars += textLength(taken);
 
-    if (fetched.length === count + probe) {
+    if (fetched.length === chunk.count + probe) {
       next = end + 1;
       continue;
     }
     if (probe === 0) break;
-    const nextRow = await findNextPopulatedRow(window, source.fetchPresence, next + fetched.length);
+    // Google trims trailing blank rows, so everything up to the probe row is
+    // known blank and the look-ahead starts past it
+    const nextRow = await findNextPopulatedRow(window, source.fetchPresence, end + probe + 1);
     return nextRow === undefined ? { rows } : { rows, nextRow };
   }
   return { rows };

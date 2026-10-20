@@ -5,6 +5,7 @@ import { formatTools } from '../tools/format.js';
 import { chartTools } from '../tools/charts.js';
 import { structureTools } from '../tools/structure.js';
 import { rangeTools } from '../tools/ranges.js';
+import { commentTools } from '../tools/comments.js';
 import { tools } from '../tools/index.js';
 import { requestContext } from '../auth.js';
 import { MAX_CELL_CHARS } from '../lib/sheetBudget.js';
@@ -615,7 +616,7 @@ describe('get_metadata structure', () => {
       { name: 'WholeCols', range: "'Sales'!A1:B", namedRangeId: 'nr2' },
       { name: 'Everything', range: "'Sales'", namedRangeId: 'nr3' },
     ]);
-    expect(out.sheets[0].basicFilter).toBe('A1:D50');
+    expect(out.sheets[0].basicFilter).toEqual({ range: 'A1:D50' });
     expect(out.sheets[0].filterViews).toEqual([
       { filterViewId: 77, title: 'Open' },
       { filterViewId: 78, title: 'Q3', range: 'A1:B9' },
@@ -702,7 +703,7 @@ describe('get_metadata structure', () => {
 });
 
 describe('tool namespace', () => {
-  it('exposes every tool from all six modules with no name collisions', () => {
+  it('exposes every tool from all seven modules with no name collisions', () => {
     // The modules are merged by spread, so a name defined twice would silently
     // overwrite and one tool would vanish from the server. TypeScript does not
     // catch it: an intersection with a duplicate key is a valid type.
@@ -713,6 +714,7 @@ describe('tool namespace', () => {
       ...Object.keys(chartTools),
       ...Object.keys(structureTools),
       ...Object.keys(rangeTools),
+      ...Object.keys(commentTools),
     ];
     expect(new Set(names).size).toBe(names.length);
     expect(Object.keys(tools)).toHaveLength(names.length);

@@ -5,19 +5,12 @@
  */
 
 import { z } from 'zod';
-import { withGoogleAuth as requirePermissionSecure } from '../auth.js';
-import { wrapHandler, toolResponse } from '../lib/errors.js';
-import {
-  assertBareA1Range,
-  parseA1Range,
-  columnLetterToIndex,
-  columnIndexToLetter,
-  a1Range,
-} from '../lib/a1.js';
-import { getSheetId, getSheetPosition } from '../lib/google.js';
+import { toolResponse } from '../lib/errors.js';
+import { columnLetterToIndex, columnIndexToLetter, gridRangeToA1 } from '../lib/a1.js';
+import { getSheetId, getSheetPosition, resolveGridRange } from '../lib/google.js';
 import { applyBatchUpdate } from '../lib/batch.js';
-import { nativeOnly } from '../lib/office.js';
 import { sortBySchema, buildSortSpecs } from '../lib/criteria.js';
+import { nativeEdit, spreadsheetIdSchema, sheetNameSchema, idAndMessage } from './common.js';
 
 const DIMENSIONS = ['ROWS', 'COLUMNS'] as const;
 type Dimension = (typeof DIMENSIONS)[number];
@@ -46,9 +39,6 @@ interface DimensionSpan {
  * inputs elsewhere, since some clients send numbers as strings.
  */
 function parseDimensionSpan(dimension: Dimension, start: number | string, count: number): DimensionSpan {
-  if (!Number.isInteger(count) || count < 1) {
-    throw new Error(`count must be a positive integer, got ${JSON.stringify(count)}`);
-  }
   if (dimension === 'ROWS') {
     const row = typeof start === 'string' && /^\d+$/.test(start) ? Number(start) : start;
     if (typeof row !== 'number' || !Number.isInteger(row) || row < 1) {
@@ -71,14 +61,6 @@ function parseDimensionSpan(dimension: Dimension, start: number | string, count:
   return { startIndex, endIndex, label };
 }
 
-const spreadsheetId = z.string().describe('Google Sheets spreadsheet ID');
-const sheetName = z.string().describe('Name of the sheet tab');
-
-const idAndMessage = {
-  id: z.string(),
-  message: z.string(),
-};
-
 export const structureTools = {
       rename_sheet: {
         description: 'Rename a sheet tab. Other tabs, formulas that reference the tab, and its contents are unaffected.',
@@ -88,12 +70,11 @@ export const structureTools = {
           message: z.string(),
         },
         schema: {
-          spreadsheet_id: spreadsheetId,
+          spreadsheet_id: spreadsheetIdSchema,
           sheet_name: z.string().describe('Current name of the tab'),
           new_name: z.string().min(1).describe('New name for the tab'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, new_name }: any, context: any) => {
-          const { accessToken } = context;
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, new_name }: any, accessToken) => {
           const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
           await applyBatchUpdate(spreadsheet_id, [{
             updateSheetProperties: { properties: { sheetId, title: new_name }, fields: 'title' },
@@ -103,7 +84,7 @@ export const structureTools = {
             sheetTitle: new_name,
             message: `Sheet tab "${sheet_name}" renamed to "${new_name}"`,
           });
-        }))),
+        }),
       },
 
       delete_sheet: {
@@ -111,18 +92,17 @@ export const structureTools = {
         destructiveHint: true,
         outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: spreadsheetId,
+          spreadsheet_id: spreadsheetIdSchema,
           sheet_name: z.string().describe('Name of the tab to delete'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name }: any, context: any) => {
-          const { accessToken } = context;
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name }: any, accessToken) => {
           const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
           await applyBatchUpdate(spreadsheet_id, [{ deleteSheet: { sheetId } }], accessToken);
           return toolResponse({
             id: spreadsheet_id,
             message: `Sheet tab "${sheet_name}" deleted`,
           });
-        }))),
+        }),
       },
 
       duplicate_sheet: {
@@ -133,12 +113,11 @@ export const structureTools = {
           message: z.string(),
         },
         schema: {
-          spreadsheet_id: spreadsheetId,
+          spreadsheet_id: spreadsheetIdSchema,
           sheet_name: z.string().describe('Name of the tab to copy'),
           new_name: z.string().min(1).optional().describe('Name for the copy (defaults to "Copy of <original>")'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, new_name }: any, context: any) => {
-          const { accessToken } = context;
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, new_name }: any, accessToken) => {
           const source = await getSheetPosition(spreadsheet_id, sheet_name, accessToken);
           const [reply] = await applyBatchUpdate<{ duplicateSheet?: { properties?: { title?: string } } }>(
             spreadsheet_id,
@@ -151,29 +130,29 @@ export const structureTools = {
             }],
             accessToken,
           );
-          const sheetTitle = reply?.duplicateSheet?.properties?.title ?? new_name ?? `Copy of ${sheet_name}`;
+          const sheetTitle = reply?.duplicateSheet?.properties?.title;
+          if (!sheetTitle) throw new Error('Google duplicated the tab but returned no title for it');
           return toolResponse({
             id: spreadsheet_id,
             sheetTitle,
             message: `Sheet tab "${sheet_name}" duplicated as "${sheetTitle}"`,
           });
-        }))),
+        }),
       },
 
       insert_rows_or_columns: {
         description: 'Insert empty rows or columns at a position, shifting existing ones down or right. By default the new cells inherit formatting from the row above / column to the left of the insertion point, or from the row below / column to the right when inserting at row 1 / column A; set inherit_from_before to choose. For ROWS pass start_index as the 1-based row number the first new row will occupy; for COLUMNS pass the letter of the column the first new column will occupy. Use insert_rows to append data at the end of a tab instead.',
         outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: spreadsheetId,
-          sheet_name: sheetName,
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
           dimension: dimensionSchema,
           start_index: startIndexSchema,
           count: countSchema,
           inherit_from_before: z.boolean().optional()
             .describe('true copies formatting from the row above / column to the left, false from the row below / column to the right. true is not allowed at row 1 / column A.'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, dimension, start_index, count = 1, inherit_from_before }: any, context: any) => {
-          const { accessToken } = context;
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, dimension, start_index, count = 1, inherit_from_before }: any, accessToken) => {
           const span = parseDimensionSpan(dimension, start_index, count);
           // Google refuses inheriting from before the first row or column
           if (inherit_from_before === true && span.startIndex === 0) {
@@ -190,7 +169,7 @@ export const structureTools = {
             id: spreadsheet_id,
             message: `${span.label} inserted`,
           });
-        }))),
+        }),
       },
 
       delete_rows_or_columns: {
@@ -198,14 +177,13 @@ export const structureTools = {
         destructiveHint: true,
         outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: spreadsheetId,
-          sheet_name: sheetName,
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
           dimension: dimensionSchema,
           start_index: startIndexSchema,
           count: countSchema,
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, dimension, start_index, count = 1 }: any, context: any) => {
-          const { accessToken } = context;
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, dimension, start_index, count = 1 }: any, accessToken) => {
           const span = parseDimensionSpan(dimension, start_index, count);
           const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
           await applyBatchUpdate(spreadsheet_id, [{
@@ -217,20 +195,19 @@ export const structureTools = {
             id: spreadsheet_id,
             message: `${span.label} deleted`,
           });
-        }))),
+        }),
       },
 
       freeze_panes: {
         description: 'Freeze the first N rows and/or columns of a tab so they stay visible while scrolling. Pass 0 to unfreeze. A count you omit is left as it is.',
         outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: spreadsheetId,
-          sheet_name: sheetName,
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
           rows: z.coerce.number().int().min(0).optional().describe('Number of rows to freeze at the top (0 unfreezes)'),
           columns: z.coerce.number().int().min(0).optional().describe('Number of columns to freeze at the left (0 unfreezes)'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, rows, columns }: any, context: any) => {
-          const { accessToken } = context;
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, rows, columns }: any, accessToken) => {
           const gridProperties: Record<string, number> = {};
           const fields: string[] = [];
           if (rows !== undefined) {
@@ -256,7 +233,7 @@ export const structureTools = {
             id: spreadsheet_id,
             message: `Frozen ${parts.join(' and ')} on "${sheet_name}"`,
           });
-        }))),
+        }),
       },
 
       sort_range: {
@@ -264,35 +241,26 @@ export const structureTools = {
         destructiveHint: true,
         outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: spreadsheetId,
-          sheet_name: sheetName,
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
           range: z.string().describe('Bounded A1 range to sort, e.g. "A1:D50"'),
           sort_by: sortBySchema,
           has_header: z.boolean().optional().describe('The first row of the range is a header and stays in place'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range, sort_by, has_header }: any, context: any) => {
-          const { accessToken } = context;
-          const cleanRange = assertBareA1Range(range);
-          const rect = parseA1Range(cleanRange);
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, range, sort_by, has_header }: any, accessToken) => {
+          const { a1, grid: rect } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
           const grid = has_header ? { ...rect, startRowIndex: rect.startRowIndex + 1 } : rect;
           if (grid.startRowIndex >= grid.endRowIndex) {
-            throw new Error(`range "${cleanRange}" has no data rows to sort below its header`);
+            throw new Error(`range "${a1}" has no data rows to sort below its header`);
           }
-
-          const sortSpecs = buildSortSpecs(sort_by, grid, cleanRange);
-
-          const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
           await applyBatchUpdate(spreadsheet_id, [{
-            sortRange: { range: { sheetId, ...grid }, sortSpecs },
+            sortRange: { range: grid, sortSpecs: buildSortSpecs(sort_by, grid, a1) },
           }], accessToken);
-          const sorted = a1Range(
-            grid.startColumnIndex, grid.startRowIndex + 1, grid.endColumnIndex - 1, grid.endRowIndex,
-          );
           return toolResponse({
             id: spreadsheet_id,
-            message: `Sorted ${sorted} by ${sort_by.map((s: { column: string }) => s.column.toUpperCase()).join(', ')}`,
+            message: `Sorted ${gridRangeToA1(grid)} by ${sort_by.map((s: { column: string }) => s.column.toUpperCase()).join(', ')}`,
           });
-        }))),
+        }),
       },
 
       find_replace: {
@@ -308,7 +276,7 @@ export const structureTools = {
           message: z.string(),
         },
         schema: {
-          spreadsheet_id: spreadsheetId,
+          spreadsheet_id: spreadsheetIdSchema,
           find: z.string().min(1).describe('Text (or regex when use_regex) to search for'),
           replacement: z.string().describe('Replacement text; may be empty to delete matches'),
           sheet_name: z.string().optional().describe('Limit to this tab. Omit to search every tab.'),
@@ -318,23 +286,19 @@ export const structureTools = {
           use_regex: z.boolean().optional().describe('Treat `find` as a regular expression (default false)'),
           include_formulas: z.boolean().optional().describe('Also search inside formula text (default false)'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({
+        handler: nativeEdit(async ({
           spreadsheet_id, find, replacement, sheet_name, range,
           match_case = false, match_entire_cell = false, use_regex = false, include_formulas = false,
-        }: any, context: any) => {
-          const { accessToken } = context;
+        }: any, accessToken) => {
           if (range !== undefined && sheet_name === undefined) {
             throw new Error('range requires sheet_name: pass the tab the range lives on');
           }
-          const cleanRange = range !== undefined ? assertBareA1Range(range) : undefined;
-
-          let scope: object = { allSheets: true };
-          if (sheet_name !== undefined) {
-            const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
-            scope = cleanRange !== undefined
-              ? { range: { sheetId, ...parseA1Range(cleanRange) } }
-              : { sheetId };
-          }
+          const resolved = range !== undefined
+            ? await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken)
+            : undefined;
+          const scope = resolved ? { range: resolved.grid }
+            : sheet_name !== undefined ? { sheetId: await getSheetId(spreadsheet_id, sheet_name, accessToken) }
+            : { allSheets: true };
 
           const [reply] = await applyBatchUpdate<{ findReplace?: Record<string, number> }>(
             spreadsheet_id,
@@ -353,8 +317,8 @@ export const structureTools = {
           );
           const counts = reply?.findReplace ?? {};
           const occurrencesChanged = counts.occurrencesChanged ?? 0;
-          const where = cleanRange !== undefined
-            ? `${cleanRange} on "${sheet_name}"`
+          const where = resolved
+            ? `${resolved.a1} on "${sheet_name}"`
             : sheet_name !== undefined ? `"${sheet_name}"` : 'every tab';
           return toolResponse({
             id: spreadsheet_id,
@@ -365,6 +329,6 @@ export const structureTools = {
             sheetsChanged: counts.sheetsChanged ?? 0,
             message: `Replaced ${occurrencesChanged} occurrence(s) of ${JSON.stringify(find)} in ${where}`,
           });
-        }))),
+        }),
       },
 };

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { windowFor, collectPage, MAX_RESPONSE_COLUMNS, MAX_FETCH_CELLS, MAX_LOOKAHEAD_CELLS, MAX_LOOKAHEAD_ROWS, type SheetWindow } from '../lib/sheetRead.js';
 import { MAX_CELLS } from '../lib/sheetBudget.js';
+import { ResponseTooLargeError } from '../lib/google.js';
 import type { RawRow } from '../lib/cells.js';
 
 /**
@@ -136,6 +137,28 @@ describe('collectPage', () => {
     }
   });
 
+  it('retries a measured-width chunk that overflows at the allocated-width size', async () => {
+    const { requests, source } = tab(() => true, 3);
+    let failed = false;
+    const fetchRows = async (from: number, to: number) => {
+      if (!failed && from > 1) {
+        failed = true;
+        requests.push([from, to]);
+        throw new ResponseTooLargeError(1024);
+      }
+      return source.fetchRows(from, to);
+    };
+    const page = await collectPage(whole(100_000, 26), { ...source, fetchRows });
+    expect(requests.slice(0, 3)).toEqual([[1, 193], [193, 1667], [193, 385]]);
+    expect(page.rows.length).toBeGreaterThan(192);
+  });
+
+  it('does not retry an overflow on a chunk already at the allocated-width size', async () => {
+    const { source } = tab(() => true, 3);
+    const fetchRows = async () => { throw new ResponseTooLargeError(1024); };
+    await expect(collectPage(whole(100_000, 26), { ...source, fetchRows })).rejects.toThrow(ResponseTooLargeError);
+  });
+
   it('stops at the end of the scope without a probe past it', async () => {
     const { requests, source } = tab(() => true, 2);
     const page = await collectPage(whole(50, 2), source);
@@ -150,6 +173,8 @@ describe('collectPage', () => {
     expect(page.rows).toHaveLength(40);
     expect(page.nextRow).toBeUndefined();
     expect(requests).toEqual([[1, 193]]);
+    // Rows 41-193 came back trimmed, so they are known blank and not re-read
+    expect(lookaheads[0][0]).toBe(194);
     const spans = lookaheads.map(([from, to]) => to - from + 1);
     expect(spans[0]).toBe(Math.floor(MAX_FETCH_CELLS / 26));
     expect(spans.slice(1, -1).every((s, i) => s >= spans[i])).toBe(true);

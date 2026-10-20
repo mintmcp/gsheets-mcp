@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { z } from 'zod';
 import { formatTools } from '../tools/format.js';
 import { requestContext } from '../auth.js';
 
@@ -73,13 +74,12 @@ describe('set_borders', () => {
     expect(writes[0].requests[0].updateBorders.innerVertical).toEqual({ style: 'NONE' });
   });
 
-  it('rejects an unknown side before sending anything', async () => {
-    const writes = stubSheets();
-    const res = await call('set_borders', {
-      spreadsheet_id: 's', sheet_name: 'Data', range: 'A1:B3', style: 'SOLID', sides: ['middle'],
-    });
-    expect(res.isError).toBe(true);
-    expect(writes).toHaveLength(0);
+  it('rejects an unknown or empty side list at the schema', () => {
+    const schema = z.object(formatTools.set_borders.schema);
+    const base = { spreadsheet_id: 's', sheet_name: 'Data', range: 'A1:B3', style: 'SOLID' };
+    expect(schema.safeParse({ ...base, sides: ['middle'] }).success).toBe(false);
+    expect(schema.safeParse({ ...base, sides: [] }).success).toBe(false);
+    expect(schema.safeParse({ ...base, sides: ['outer', 'inner'] }).success).toBe(true);
   });
 });
 
