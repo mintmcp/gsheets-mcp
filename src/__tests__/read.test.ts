@@ -613,7 +613,7 @@ describe('get_metadata structure', () => {
     expect(decodeURIComponent(calls[0])).toContain('namedRanges');
     expect(out.namedRanges).toEqual([
       { name: 'Prices', range: "'Sales'!B1:B10", namedRangeId: 'nr1' },
-      { name: 'WholeCols', range: "'Sales'!A1:B", namedRangeId: 'nr2' },
+      { name: 'WholeCols', range: "'Sales'!A:B", namedRangeId: 'nr2' },
       { name: 'Everything', range: "'Sales'", namedRangeId: 'nr3' },
     ]);
     expect(out.sheets[0].basicFilter).toEqual({ range: 'A1:D50' });
