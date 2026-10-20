@@ -103,7 +103,7 @@ describe('insert_rows_or_columns', () => {
         inheritFromBefore: true,
       },
     }]);
-    expect(out.message).toBe('rows 5-6 inserted');
+    expect(out.message).toBe('rows 5-6 inserted in "Data"');
   });
 
   it('cannot inherit from before the first row, which Google refuses', async () => {
@@ -122,7 +122,7 @@ describe('insert_rows_or_columns', () => {
     expect(writes[0].requests[0].insertDimension.range).toEqual({
       sheetId: 11, dimension: 'COLUMNS', startIndex: 2, endIndex: 3,
     });
-    expect(out.message).toBe('column C inserted');
+    expect(out.message).toBe('column C inserted in "Data"');
   });
 
   it('rejects a column letter for ROWS and a row number for COLUMNS', async () => {
@@ -158,7 +158,7 @@ describe('insert_rows_or_columns', () => {
       spreadsheet_id: 's', sheet_name: 'Data', dimension: 'ROWS', start_index: '5',
     }));
     expect(writes[0].requests[0].insertDimension.range).toMatchObject({ startIndex: 4, endIndex: 5 });
-    expect(out.message).toBe('row 5 inserted');
+    expect(out.message).toBe('row 5 inserted in "Data"');
   });
 
   it('lets the caller choose which side to inherit formatting from', async () => {

@@ -49,7 +49,7 @@ async function buildFilter(input: FilterInput, accessToken: string) {
     ? await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken)
     : undefined;
   const grid = resolved?.grid;
-  const where = resolved ? `${resolved.a1} on "${sheet_name}"` : `"${sheet_name}"`;
+  const where = resolved ? `${resolved.a1} of "${sheet_name}"` : `"${sheet_name}"`;
   return {
     filter: {
       range: grid ?? { sheetId: await getSheetId(spreadsheet_id, sheet_name, accessToken) },

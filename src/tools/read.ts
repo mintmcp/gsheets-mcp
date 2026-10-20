@@ -45,7 +45,7 @@ function optionalRange(range: Partial<GridRangeBounds> | undefined): { range?: s
 
 interface RawTab {
   properties: {
-    sheetId?: number;
+    sheetId: number;
     title: string;
     index: number;
     hidden?: boolean;
@@ -64,7 +64,7 @@ interface RawTab {
 interface RawNamedRange {
   namedRangeId: string;
   name: string;
-  range: Partial<GridRangeBounds> & { sheetId?: number };
+  range: Partial<GridRangeBounds> & { sheetId: number };
 }
 
 interface RawMetadata {
@@ -84,7 +84,7 @@ function describeTab(tab: RawTab) {
   return {
     title: p.title,
     index: p.index,
-    ...(p.sheetId !== undefined && { sheetId: p.sheetId }),
+    sheetId: p.sheetId,
     ...(p.hidden && { hidden: true }),
     ...(p.sheetType !== undefined && { sheetType: p.sheetType }),
     ...(grid?.rowCount !== undefined && { rowCount: grid.rowCount }),
@@ -107,7 +107,7 @@ function describeTab(tab: RawTab) {
  * is resolved to spell them the way a formula would. A bare quoted tab name
  * is how A1 notation spells a whole sheet.
  */
-function describeNamedRange(named: RawNamedRange, titleById: Map<number | undefined, string>) {
+function describeNamedRange(named: RawNamedRange, titleById: Map<number, string>) {
   const a1 = describeGridRange(named.range);
   return {
     name: named.name,

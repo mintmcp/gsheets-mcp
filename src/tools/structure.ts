@@ -167,7 +167,7 @@ export const structureTools = {
           }], accessToken);
           return toolResponse({
             id: spreadsheet_id,
-            message: `${span.label} inserted`,
+            message: `${span.label} inserted in "${sheet_name}"`,
           });
         }),
       },
@@ -193,7 +193,7 @@ export const structureTools = {
           }], accessToken);
           return toolResponse({
             id: spreadsheet_id,
-            message: `${span.label} deleted`,
+            message: `${span.label} deleted from "${sheet_name}"`,
           });
         }),
       },
@@ -231,7 +231,7 @@ export const structureTools = {
           ];
           return toolResponse({
             id: spreadsheet_id,
-            message: `Frozen ${parts.join(' and ')} on "${sheet_name}"`,
+            message: `Frozen panes on "${sheet_name}" set to ${parts.join(' and ')}`,
           });
         }),
       },
@@ -258,7 +258,7 @@ export const structureTools = {
           }], accessToken);
           return toolResponse({
             id: spreadsheet_id,
-            message: `Sorted ${gridRangeToA1(grid)} by ${sort_by.map((s: { column: string }) => s.column.toUpperCase()).join(', ')}`,
+            message: `Sorted ${gridRangeToA1(grid)} of "${sheet_name}" by ${sort_by.map((s: { column: string }) => s.column.toUpperCase()).join(', ')}`,
           });
         }),
       },

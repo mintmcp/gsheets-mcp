@@ -167,7 +167,7 @@ export const formatTools = {
           }], accessToken);
           return toolResponse({
             id: spreadsheet_id,
-            message: `${style === 'NONE' ? 'Borders removed from' : `${style} borders set on`} ${resolved.join(', ')} of ${a1}`,
+            message: `${style === 'NONE' ? 'Borders removed from' : `${style} borders set on`} ${resolved.join(', ')} of ${a1} on "${sheet_name}"`,
           });
         }),
       },
