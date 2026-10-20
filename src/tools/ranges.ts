@@ -169,7 +169,8 @@ export const rangeTools = {
       },
 
       set_basic_filter: {
-        description: 'Turn on the tab\'s filter (Data > Create a filter), optionally sorted and with rows hidden by value or condition. A tab has one basic filter; setting it replaces the previous one. Pass `range` with the header row included, or omit it to filter the whole tab. `criteria` names columns by letter: hidden_values hides rows showing those values, condition keeps only rows passing a test (e.g. {"type":"NUMBER_GREATER","values":["10"]}). Hidden rows are still returned by get_sheet_data. Use clear_basic_filter to turn the filter off.',
+        description: 'Turn on the tab\'s filter (Data > Create a filter), optionally sorted and with rows hidden by value or condition. A tab has one basic filter; setting it replaces the previous one. Pass `range` with the header row included, or omit it to filter the whole tab. `criteria` names columns by letter: hidden_values hides rows showing those values, condition keeps only rows passing a test (e.g. {"type":"NUMBER_GREATER","values":["10"]}). Hidden rows are still returned by get_sheet_data. sort_by reorders the rows themselves, as sorting in the filter menu does, and clearing the filter does not restore the old order; use add_filter_view to sort without moving data. Use clear_basic_filter to turn the filter off.',
+        destructiveHint: true,
         outputSchema: idAndMessage,
         schema: filterInputs,
         handler: nativeEdit(async (args: any, accessToken) => {
