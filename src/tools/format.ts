@@ -4,24 +4,40 @@
  */
 
 import { z } from 'zod';
-import { withGoogleAuth as requirePermissionSecure } from '../auth.js';
-import { wrapHandler, toolResponse } from '../lib/errors.js';
-import { assertBareA1Range, parseA1Range } from '../lib/a1.js';
+import { toolResponse } from '../lib/errors.js';
 import { parseColor } from '../lib/color.js';
-import { makeSheetsRequest, getSheetId } from '../lib/google.js';
-import { nativeOnly } from '../lib/office.js';
+import { resolveGridRange } from '../lib/google.js';
+import { applyBatchUpdate } from '../lib/batch.js';
+import { nativeEdit, spreadsheetIdSchema, sheetNameSchema, boundedRangeSchema, idAndMessage } from './common.js';
+
+const BORDER_STYLES = ['NONE', 'SOLID', 'SOLID_MEDIUM', 'SOLID_THICK', 'DOTTED', 'DASHED', 'DOUBLE'] as const;
+
+type BorderSide = 'top' | 'bottom' | 'left' | 'right' | 'innerHorizontal' | 'innerVertical';
+
+/** What each name in `sides` stands for: a side itself, or a shorthand for several. */
+const SIDES_BY_NAME = {
+  top: ['top'],
+  bottom: ['bottom'],
+  left: ['left'],
+  right: ['right'],
+  innerHorizontal: ['innerHorizontal'],
+  innerVertical: ['innerVertical'],
+  outer: ['top', 'bottom', 'left', 'right'],
+  inner: ['innerHorizontal', 'innerVertical'],
+  all: ['top', 'bottom', 'left', 'right', 'innerHorizontal', 'innerVertical'],
+} as const satisfies Record<string, readonly BorderSide[]>;
+
+type SideName = keyof typeof SIDES_BY_NAME;
+const SIDE_NAMES = Object.keys(SIDES_BY_NAME) as [SideName, ...SideName[]];
 
 export const formatTools = {
       format_cells: {
-        description: 'Apply formatting uniformly to every cell in a range (the same `format` object is applied to all cells — there is no per-cell variation in a single call; call this tool multiple times with different ranges to vary formatting). Pass `range` as a bounded bare A1 range — either "A1" or "A1:C3". Whole-column ("A:C") and whole-row ("1:3") forms are not supported. Do NOT include a sheet prefix; use the `sheet_name` argument for that. Supports background color, text formatting (bold, italic, font size, font family, foreground color), horizontal/vertical alignment, wrap strategy, and number format. Colors accept either hex strings (e.g. "#FF0000", "#F00") or {red,green,blue} float objects (0..1). Use clear_formatting to reset styling.',
-        outputSchema: {
-          id: z.string(),
-          message: z.string(),
-        },
+        description: 'Apply formatting uniformly to every cell in a range (the same `format` object is applied to all cells — there is no per-cell variation in a single call; call this tool multiple times with different ranges to vary formatting). Pass `range` as a bounded bare A1 range — either "A1" or "A1:C3". Whole-column ("A:C") and whole-row ("1:3") forms are not supported. Do NOT include a sheet prefix; use the `sheet_name` argument for that. Supports background color, text formatting (bold, italic, font size, font family, foreground color), horizontal/vertical alignment, wrap strategy, and number format. Borders are not set here; use set_borders. Colors accept either hex strings (e.g. "#FF0000", "#F00") or {red,green,blue} float objects (0..1). Use clear_formatting to reset styling.',
+        outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: z.string().describe('Google Sheets spreadsheet ID'),
-          sheet_name: z.string().describe('Name of the sheet tab'),
-          range: z.string().describe('Bounded A1 range: "A1" or "A1:C3". Whole-column/whole-row forms are not supported.'),
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
           format: z.object({
             backgroundColor: z.union([
               z.string(),
@@ -54,13 +70,7 @@ export const formatTools = {
             }).optional().describe('Number format'),
           }).describe('Formatting options to apply'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range, format }: any, context: any) => {
-          const { accessToken } = context;
-
-          const cleanRange = assertBareA1Range(range);
-          const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
-          const gridRange = parseA1Range(cleanRange);
-
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, range, format }: any, accessToken) => {
           const cellFormat: any = {};
           const fields: string[] = [];
 
@@ -102,80 +112,104 @@ export const formatTools = {
             throw new Error('format must include at least one of: backgroundColor, textFormat, horizontalAlignment, verticalAlignment, wrapStrategy, numberFormat');
           }
 
-          await makeSheetsRequest(
-            `/${encodeURIComponent(spreadsheet_id)}:batchUpdate`,
-            accessToken,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                requests: [{
-                  repeatCell: {
-                    range: {
-                      sheetId,
-                      ...gridRange,
-                    },
-                    cell: {
-                      userEnteredFormat: cellFormat,
-                    },
-                    fields: fields.join(','),
-                  },
-                }],
-              }),
-            }
-          );
+          const { a1, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
+          await applyBatchUpdate(spreadsheet_id, [{
+            repeatCell: { range: grid, cell: { userEnteredFormat: cellFormat }, fields: fields.join(',') },
+          }], accessToken);
 
           return toolResponse({
             id: spreadsheet_id,
-            message: `Formatting applied to ${cleanRange}`,
+            message: `Formatting applied to ${a1}`,
           });
-        }))),
+        }),
       },
 
       clear_formatting: {
         description: 'Clear all formatting from a range, resetting cells to default appearance. Pass `range` as a bounded bare A1 range — either "A1" or "A1:C3". Whole-column ("A:C") and whole-row ("1:3") forms are not supported. Do NOT include a sheet prefix; use the `sheet_name` argument for that. Cell values are preserved. Use clear_values to clear cell contents instead.',
         destructiveHint: true,
-        outputSchema: {
-          id: z.string(),
-          message: z.string(),
-        },
+        outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: z.string().describe('Google Sheets spreadsheet ID'),
-          sheet_name: z.string().describe('Name of the sheet tab'),
-          range: z.string().describe('Bounded A1 range: "A1" or "A1:C3". Whole-column/whole-row forms are not supported.'),
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range }: any, context: any) => {
-          const { accessToken } = context;
-
-          const cleanRange = assertBareA1Range(range);
-          const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
-          const gridRange = parseA1Range(cleanRange);
-
-          await makeSheetsRequest(
-            `/${encodeURIComponent(spreadsheet_id)}:batchUpdate`,
-            accessToken,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                requests: [{
-                  repeatCell: {
-                    range: {
-                      sheetId,
-                      ...gridRange,
-                    },
-                    cell: {
-                      userEnteredFormat: {},
-                    },
-                    fields: 'userEnteredFormat',
-                  },
-                }],
-              }),
-            }
-          );
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, range }: any, accessToken) => {
+          const { a1, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
+          await applyBatchUpdate(spreadsheet_id, [{
+            repeatCell: { range: grid, cell: { userEnteredFormat: {} }, fields: 'userEnteredFormat' },
+          }], accessToken);
 
           return toolResponse({
             id: spreadsheet_id,
-            message: `Formatting cleared from ${cleanRange}`,
+            message: `Formatting cleared from ${a1}`,
           });
-        }))),
+        }),
+      },
+
+      set_borders: {
+        description: 'Draw or remove cell borders on a range. One style and colour is applied to the chosen sides: top, bottom, left, right (the outline of the range), innerHorizontal and innerVertical (the lines between cells inside it), or the shorthands outer, inner and all (the default). Sides not named are left as they are. Style NONE removes borders from the named sides. Call once per distinct look, e.g. a SOLID_THICK outer frame and a SOLID inner grid in two calls.',
+        outputSchema: idAndMessage,
+        schema: {
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
+          style: z.enum(BORDER_STYLES).describe('Line style; NONE removes the border'),
+          color: z.string().optional().describe('Hex colour like "#000000" (default black)'),
+          sides: z.array(z.enum(SIDE_NAMES)).min(1).optional().describe('Which sides to change (default ["all"])'),
+        },
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, range, style, color, sides = ['all'] }: any, accessToken) => {
+          const resolved = [...new Set((sides as SideName[]).flatMap((name) => SIDES_BY_NAME[name]))];
+          const parsed = color !== undefined ? parseColor(color) : undefined;
+          const border = { style, ...(parsed && { color: parsed }) };
+          const { a1, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
+          await applyBatchUpdate(spreadsheet_id, [{
+            updateBorders: { range: grid, ...Object.fromEntries(resolved.map((side) => [side, border])) },
+          }], accessToken);
+          return toolResponse({
+            id: spreadsheet_id,
+            message: `${style === 'NONE' ? 'Borders removed from' : `${style} borders set on`} ${resolved.join(', ')} of ${a1} on "${sheet_name}"`,
+          });
+        }),
+      },
+
+      merge_cells: {
+        description: 'Merge a range into one cell (MERGE_ALL, the default), or into one cell per row (MERGE_ROWS) or per column (MERGE_COLUMNS). Only the top-left value survives a merge; the others are discarded. Use unmerge_cells to undo.',
+        destructiveHint: true,
+        outputSchema: idAndMessage,
+        schema: {
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
+          merge_type: z.enum(['MERGE_ALL', 'MERGE_ROWS', 'MERGE_COLUMNS']).optional().describe('Default MERGE_ALL'),
+        },
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, range, merge_type = 'MERGE_ALL' }: any, accessToken) => {
+          const { a1, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
+          if (grid.endRowIndex - grid.startRowIndex === 1 && grid.endColumnIndex - grid.startColumnIndex === 1) {
+            throw new Error(`range "${a1}" is a single cell; pass a range of two or more cells to merge`);
+          }
+          await applyBatchUpdate(spreadsheet_id, [{ mergeCells: { range: grid, mergeType: merge_type } }], accessToken);
+          return toolResponse({
+            id: spreadsheet_id,
+            message: `Merged ${a1} on "${sheet_name}" (${merge_type})`,
+          });
+        }),
+      },
+
+      unmerge_cells: {
+        description: 'Split every merged cell that lies within a range back into individual cells. The merged value stays in the top-left cell.',
+        outputSchema: idAndMessage,
+        schema: {
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
+        },
+        handler: nativeEdit(async ({ spreadsheet_id, sheet_name, range }: any, accessToken) => {
+          const { a1, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
+          await applyBatchUpdate(spreadsheet_id, [{ unmergeCells: { range: grid } }], accessToken);
+          return toolResponse({
+            id: spreadsheet_id,
+            message: `Unmerged ${a1} on "${sheet_name}"`,
+          });
+        }),
       },
 };

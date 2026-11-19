@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import { withGoogleAuth as requirePermissionSecure } from '../auth.js';
 import { wrapHandler, toolResponse } from '../lib/errors.js';
-import { quoteSheetName, assertBareA1Range, columnIndexToLetter } from '../lib/a1.js';
+import { quoteSheetName, assertBareA1Range, columnIndexToLetter, describeGridRange, type GridRangeBounds } from '../lib/a1.js';
 import { readNativeWindow, MAX_RESPONSE_COLUMNS } from '../lib/sheetRead.js';
 import { truncationFields } from '../lib/sheetBudget.js';
 import { buildDriveSearchQuery } from '../lib/search.js';
@@ -27,6 +27,96 @@ const appliedLabelsSchema = z.array(z.object({
   title: z.string().optional(),
   resolved: z.boolean().optional(),
 }).passthrough()).optional().describe("The file's applied Drive labels (classification)");
+
+const METADATA_FIELDS = [
+  'properties.title',
+  'sheets.properties',
+  'sheets.basicFilter.range',
+  'sheets.filterViews(filterViewId,title,range,namedRangeId)',
+  'namedRanges',
+  'spreadsheetUrl',
+].join(',');
+
+/** A filter over the whole tab has no range to spell, so the key is omitted. */
+function optionalRange(range: Partial<GridRangeBounds> | undefined): { range?: string } {
+  const a1 = range && describeGridRange(range);
+  return a1 ? { range: a1 } : {};
+}
+
+interface RawTab {
+  properties: {
+    sheetId: number;
+    title: string;
+    index: number;
+    hidden?: boolean;
+    sheetType?: string;
+    gridProperties?: {
+      rowCount?: number;
+      columnCount?: number;
+      frozenRowCount?: number;
+      frozenColumnCount?: number;
+    };
+  };
+  basicFilter?: { range?: Partial<GridRangeBounds> };
+  filterViews?: Array<{ filterViewId: number; title: string; range?: Partial<GridRangeBounds>; namedRangeId?: string }>;
+}
+
+interface RawNamedRange {
+  namedRangeId: string;
+  name: string;
+  range: Partial<GridRangeBounds> & { sheetId: number };
+}
+
+interface RawMetadata {
+  properties: { title: string };
+  sheets?: RawTab[];
+  namedRanges?: RawNamedRange[];
+  spreadsheetUrl: string;
+}
+
+/**
+ * Keys are omitted rather than set to undefined: a present key holding
+ * undefined still fails outputSchema validation on the client.
+ */
+function describeTab(tab: RawTab, nameById: Map<string, string>) {
+  const { properties: p, basicFilter, filterViews } = tab;
+  const grid = p.gridProperties;
+  return {
+    title: p.title,
+    index: p.index,
+    sheetId: p.sheetId,
+    ...(p.hidden && { hidden: true }),
+    ...(p.sheetType !== undefined && { sheetType: p.sheetType }),
+    ...(grid?.rowCount !== undefined && { rowCount: grid.rowCount }),
+    ...(grid?.columnCount !== undefined && { columnCount: grid.columnCount }),
+    ...(grid?.frozenRowCount && { frozenRowCount: grid.frozenRowCount }),
+    ...(grid?.frozenColumnCount && { frozenColumnCount: grid.frozenColumnCount }),
+    ...(basicFilter && { basicFilter: optionalRange(basicFilter.range) }),
+    ...(filterViews?.length && {
+      filterViews: filterViews.map((view) => ({
+        filterViewId: view.filterViewId,
+        title: view.title,
+        ...(view.namedRangeId !== undefined
+          ? { namedRange: nameById.get(view.namedRangeId) ?? view.namedRangeId }
+          : optionalRange(view.range)),
+      })),
+    }),
+  };
+}
+
+/**
+ * Named ranges are spreadsheet-level and carry a sheetId, so the tab title
+ * is resolved to spell them the way a formula would. A bare quoted tab name
+ * is how A1 notation spells a whole sheet.
+ */
+function describeNamedRange(named: RawNamedRange, titleById: Map<number, string>) {
+  const a1 = describeGridRange(named.range);
+  return {
+    name: named.name,
+    range: `${quoteSheetName(titleById.get(named.range.sheetId) ?? '?')}${a1 ? `!${a1}` : ''}`,
+    namedRangeId: named.namedRangeId,
+  };
+}
 
 /** Tabs listed by get_metadata. Matches MAX_SHEETS on the .xlsx path. */
 const MAX_LISTED_TABS = 1_000;
@@ -144,12 +234,30 @@ export const readTools = {
           sheets: z.array(z.object({
             title: z.string(),
             index: z.number(),
+            sheetId: z.number().optional().describe('Google\'s numeric id for the tab, stable across renames'),
+            hidden: z.boolean().optional().describe('Present and true only for a hidden tab'),
             sheetType: z.string().optional()
               .describe("'GRID' for a normal tab, 'OBJECT' for a chart sheet (no cells, so no dimensions), 'DATA_SOURCE' for a connected-data preview"),
             rowCount: z.number().optional().describe('ALLOCATED rows, not rows of data. Google allocates a default grid, so a tab holding 40 rows commonly reports 1000. Treat this as an upper bound and read the tab to find where data actually ends. Native sheets only.'),
             columnCount: z.number().optional().describe('ALLOCATED columns, not columns of data. Same caveat as rowCount. Native sheets only.'),
+            frozenRowCount: z.number().optional().describe('Rows frozen at the top, when any'),
+            frozenColumnCount: z.number().optional().describe('Columns frozen at the left, when any'),
+            basicFilter: z.object({
+              range: z.string().optional().describe('A1 range the filter covers; absent means the whole tab'),
+            }).optional().describe('The tab\'s basic filter, when one is on'),
+            filterViews: z.array(z.object({
+              filterViewId: z.number(),
+              title: z.string(),
+              range: z.string().optional().describe('A1 range the view covers; absent with no namedRange means the whole tab'),
+              namedRange: z.string().optional().describe('Name of the named range the view is scoped to, which it follows as that range moves'),
+            })).optional().describe('Saved filter views, when any'),
             headers: z.array(z.string()).optional().describe('First row, when include_headers is set'),
           })),
+          namedRanges: z.array(z.object({
+            name: z.string(),
+            range: z.string().describe('Sheet-qualified A1 range, e.g. "\'Sales\'!B2:B100"; a bare tab name is the whole sheet'),
+            namedRangeId: z.string(),
+          })).optional().describe('Named ranges defined in the spreadsheet, when any'),
           webViewLink: z.string(),
           kind: z.enum(['native', 'xlsx']).describe("'xlsx' uploads are readable but NOT editable"),
           truncated: z.boolean().optional().describe('Present only when the tab list is incomplete'),
@@ -174,38 +282,18 @@ export const readTools = {
 
           try {
             const metadata = await makeSheetsRequest(
-              `/${encodeURIComponent(spreadsheet_id)}?fields=properties.title,sheets.properties,spreadsheetUrl`,
+              `/${encodeURIComponent(spreadsheet_id)}?fields=${METADATA_FIELDS}`,
               accessToken,
               { method: 'GET' }
-            ) as {
-              properties: { title: string };
-              sheets: Array<{
-                properties: {
-                  title: string;
-                  index: number;
-                  sheetType?: string;
-                  gridProperties?: { rowCount?: number; columnCount?: number };
-                };
-              }>;
-              spreadsheetUrl: string;
-            };
+            ) as RawMetadata;
 
             const allTabs = metadata.sheets || [];
             const listed = allTabs.slice(0, MAX_LISTED_TABS);
             const tabsOmitted = allTabs.length - listed.length;
-
-            // Keys are omitted rather than set to undefined: a present key
-            // holding undefined still fails outputSchema validation on the client.
-            const tabs = listed.map((s) => {
-              const grid = s.properties.gridProperties;
-              return {
-                title: s.properties.title,
-                index: s.properties.index,
-                ...(s.properties.sheetType !== undefined && { sheetType: s.properties.sheetType }),
-                ...(grid?.rowCount !== undefined && { rowCount: grid.rowCount }),
-                ...(grid?.columnCount !== undefined && { columnCount: grid.columnCount }),
-              };
-            });
+            const nameById = new Map((metadata.namedRanges ?? []).map((n) => [n.namedRangeId, n.name]));
+            const tabs = listed.map((tab) => describeTab(tab, nameById));
+            const titleById = new Map(allTabs.map((s) => [s.properties.sheetId, s.properties.title]));
+            const namedRanges = (metadata.namedRanges ?? []).map((n) => describeNamedRange(n, titleById));
 
             // Headers are opt-in: they cost a second call, and the dimensions
             // above already come free with the metadata fetch. Only the tabs
@@ -233,6 +321,7 @@ export const readTools = {
               sheets,
               webViewLink: metadata.spreadsheetUrl,
               kind: 'native' as const,
+              ...(namedRanges.length > 0 && { namedRanges }),
               ...truncationFields(notes),
               ...(await visibleLabels()),
             });
