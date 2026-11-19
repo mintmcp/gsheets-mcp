@@ -136,11 +136,10 @@ describe('named ranges', () => {
 });
 
 describe('basic filter', () => {
-  it('sets a filter over a range with sort and criteria', async () => {
+  it('sets a filter over a range with criteria', async () => {
     const writes = stubSheets();
     await call('set_basic_filter', {
       spreadsheet_id: 's', sheet_name: 'Data', range: 'A1:D50',
-      sort_by: [{ column: 'B', descending: true }],
       criteria: [
         { column: 'C', hidden_values: ['Closed'] },
         { column: 'D', condition: { type: 'NUMBER_GREATER', values: ['10'] } },
@@ -150,7 +149,6 @@ describe('basic filter', () => {
       setBasicFilter: {
         filter: {
           range: { sheetId: 11, startRowIndex: 0, endRowIndex: 50, startColumnIndex: 0, endColumnIndex: 4 },
-          sortSpecs: [{ dimensionIndex: 1, sortOrder: 'DESCENDING' }],
           filterSpecs: [
             { columnIndex: 2, filterCriteria: { hiddenValues: ['Closed'] } },
             { columnIndex: 3, filterCriteria: { condition: { type: 'NUMBER_GREATER', values: [{ userEnteredValue: '10' }] } } },
@@ -158,6 +156,16 @@ describe('basic filter', () => {
         },
       },
     }]);
+  });
+
+  it('takes no sort, so it never reorders rows', async () => {
+    expect(rangeTools.set_basic_filter.schema).not.toHaveProperty('sort_by');
+    expect(rangeTools.set_basic_filter).not.toHaveProperty('destructiveHint');
+    const writes = stubSheets();
+    await call('set_basic_filter', {
+      spreadsheet_id: 's', sheet_name: 'Data', range: 'A1:D50', sort_by: [{ column: 'B' }],
+    });
+    expect(writes[0].requests[0].setBasicFilter.filter).not.toHaveProperty('sortSpecs');
   });
 
   it('covers the whole tab when no range is given', async () => {
@@ -209,6 +217,7 @@ describe('filter views', () => {
     const writes = stubSheets([{ addFilterView: { filter: { filterViewId: 77, title: 'Open' } } }]);
     const out = payload(await call('add_filter_view', {
       spreadsheet_id: 's', sheet_name: 'Data', title: 'Open', range: 'A1:D50',
+      sort_by: [{ column: 'B', descending: true }],
       criteria: [{ column: 'C', hidden_values: ['Closed'] }],
     }));
     expect(writes[0].requests).toEqual([{
@@ -216,6 +225,7 @@ describe('filter views', () => {
         filter: {
           title: 'Open',
           range: { sheetId: 11, startRowIndex: 0, endRowIndex: 50, startColumnIndex: 0, endColumnIndex: 4 },
+          sortSpecs: [{ dimensionIndex: 1, sortOrder: 'DESCENDING' }],
           filterSpecs: [{ columnIndex: 2, filterCriteria: { hiddenValues: ['Closed'] } }],
         },
       },

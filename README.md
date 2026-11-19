@@ -113,8 +113,10 @@ Notable behaviors:
   types Google accepts for that feature (validation and filters overlap
   but differ); Google checks how many values each type takes.
 - **One filter per tab, many views.** `set_basic_filter` replaces the tab's
-  filter; `add_filter_view` saves a named view with the same `range`,
-  `sort_by` and `criteria` inputs. `get_metadata` lists the basic filter
+  filter; `add_filter_view` saves a named view with the same `range` and
+  `criteria` inputs, plus `sort_by`, which orders rows only inside the view.
+  The basic filter takes no sort, since sorting it reorders the rows for
+  everyone; use `sort_range` for that. `get_metadata` lists the basic filter
   range and each tab's filter views (by `range`, or by `namedRange` for a
   view scoped to one), plus the spreadsheet's named ranges.
 - **Append-only inserts.** `insert_rows` uses
