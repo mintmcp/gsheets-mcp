@@ -156,21 +156,3 @@ export async function makeSheetsRequest(
     },
   });
 }
-
-export async function getSheetId(
-  spreadsheetId: string,
-  sheetName: string,
-  accessToken: string,
-): Promise<number> {
-  const metadata = (await makeSheetsRequest(
-    `/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`,
-    accessToken,
-    { method: 'GET' },
-  )) as { sheets: Array<{ properties: { sheetId: number; title: string } }> };
-
-  const sheet = metadata.sheets.find((s) => s.properties.title === sheetName);
-  if (!sheet) {
-    throw new Error(`Sheet tab "${sheetName}" not found`);
-  }
-  return sheet.properties.sheetId;
-}

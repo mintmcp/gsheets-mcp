@@ -72,16 +72,17 @@ against whatever the token allows.
 
 ## Tools
 
-Eighteen tools, grouped by purpose:
+Twenty-six tools, grouped by purpose:
 
 | Category | Tools |
 | --- | --- |
 | Discovery | `search_spreadsheets`, `get_metadata` |
 | Read | `get_sheet_data` |
 | Write cells / ranges | `update_cell`, `update_range`, `insert_rows` |
-| Format | `format_cells` |
+| Format | `format_cells`, `copy_formatting` |
 | Clear | `clear_values`, `clear_formatting` |
-| Structure | `create_spreadsheet`, `add_sheet`, `copy_spreadsheet` |
+| Structure | `create_spreadsheet`, `add_sheet`, `copy_spreadsheet`, `duplicate_sheet`, `update_sheet` |
+| Filters | `set_basic_filter`, `clear_basic_filter`, `add_filter_view`, `update_filter_view`, `delete_filter_view` |
 | Charts | `add_chart`, `list_charts`, `update_chart`, `move_chart`, `delete_chart` |
 | Excel uploads | `convert_to_google_sheet` |
 
@@ -91,6 +92,14 @@ Notable behaviors:
   `clear_formatting` reject sheet-qualified strings (`"Sheet1!A1:C3"`) and
   open-ended forms (`"A:C"`, `"1:3"`, `"A1:C"`). Pass the tab via the
   `sheet_name` argument and an `"A1"` or `"A1:C3"` style range.
+- **Dedicated tools, no raw `batchUpdate`.** Tab, copy-formatting and filter
+  edits are each one Sheets `batchUpdate` request behind a typed tool, so a
+  caller never builds request JSON. `update_sheet` renames and moves a tab;
+  `copy_formatting` is `copyPaste` with `PASTE_FORMAT`, and a target bigger
+  than the source tiles it. Filter criteria name columns by letter and are
+  checked against the filter's range, and each condition's value count, before
+  sending. `get_metadata` reports each tab's basic filter and filter views,
+  with the ids `update_filter_view` and `delete_filter_view` take.
 - **Hex colors.** `format_cells` accepts `"#FF0000"` or `"#F00"` for any
   color field, in addition to the Sheets API's native
   `{red, green, blue}` float-0..1 object.
@@ -109,8 +118,8 @@ Notable behaviors:
   below — plus 1000 tabs and 7MB of file, and a clipped response carries
   `truncated: true` with a `message` saying why. Unlike a native sheet an
   `.xlsx` cannot be paged: there is no `range` or `nextRange`, so an oversized
-  workbook is truncated with no way to reach the rest. The seven write tools and
-  all five chart tools refuse an `.xlsx` with a message pointing at
+  workbook is truncated with no way to reach the rest. Every write, tab, filter
+  and chart tool refuses an `.xlsx` with a message pointing at
   `convert_to_google_sheet` — an uploaded workbook has no chart surface here, so
   even `list_charts` refuses one — and `copy_spreadsheet` refuses up front, since
   copying one only yields another read-only Excel file.

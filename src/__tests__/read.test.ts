@@ -3,6 +3,8 @@ import { readTools } from '../tools/read.js';
 import { writeTools } from '../tools/write.js';
 import { formatTools } from '../tools/format.js';
 import { chartTools } from '../tools/charts.js';
+import { structureTools } from '../tools/structure.js';
+import { filterTools } from '../tools/filters.js';
 import { tools } from '../tools/index.js';
 import { requestContext } from '../auth.js';
 import { MAX_CELL_CHARS } from '../lib/sheetBudget.js';
@@ -445,6 +447,56 @@ describe('get_metadata structure', () => {
       (readTools.get_metadata.handler as any)(args),
     );
 
+  it('lists the basic filter and filter views', async () => {
+    vi.stubGlobal('fetch', async (input: any) => {
+      calls.push(String(input));
+      return jsonResponse({
+        properties: { title: 'Book' },
+        spreadsheetUrl: 'https://x',
+        namedRanges: [{ namedRangeId: 'nr1', name: 'Prices' }],
+        sheets: [{
+          properties: { title: 'Sales', index: 0, gridProperties: { rowCount: 10, columnCount: 3 } },
+          basicFilter: { range: { sheetId: 42, startRowIndex: 0, endRowIndex: 50, startColumnIndex: 0, endColumnIndex: 4 } },
+          filterViews: [
+            { filterViewId: 77, title: 'Open', range: { sheetId: 42 } },
+            { filterViewId: 78, title: 'Q3', range: { sheetId: 42, startRowIndex: 0, endRowIndex: 9, startColumnIndex: 0, endColumnIndex: 2 } },
+            { filterViewId: 79, title: 'Pricing', namedRangeId: 'nr1' },
+            { filterViewId: 80, title: 'From B2', range: { sheetId: 42, startRowIndex: 1, startColumnIndex: 1 } },
+            { filterViewId: 82, title: 'Grid-sized', range: { sheetId: 42, startRowIndex: 0, endRowIndex: 10, startColumnIndex: 0, endColumnIndex: 3 } },
+            { filterViewId: 83, title: 'Tabled', tableId: 't1', range: { sheetId: 42, startRowIndex: 0, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 2 } },
+          ],
+          tables: [{ tableId: 't1', name: 'Orders' }],
+        }, {
+          properties: { title: 'Ledger', index: 1, gridProperties: { rowCount: 10, columnCount: 3 } },
+          basicFilter: { tableId: 't9' },
+          tables: [{ tableId: 't9', name: 'Entries' }],
+        }],
+      });
+    });
+    const out = payload(await runMeta({ spreadsheet_id: 'abc' }));
+
+    expect(decodeURIComponent(calls[0])).toContain('sheets.filterViews(');
+    expect(out.sheets[0].basicFilter).toEqual({ range: 'A1:D50' });
+    expect(out.sheets[0].filterViews).toEqual([
+      { filterViewId: 77, title: 'Open' },
+      { filterViewId: 78, title: 'Q3', range: 'A1:B9' },
+      { filterViewId: 79, title: 'Pricing', namedRange: 'Prices' },
+      { filterViewId: 80, title: 'From B2', range: 'B2:C10' },
+      // Google reports a whole-tab view bounded by the grid's current size
+      { filterViewId: 82, title: 'Grid-sized' },
+      { filterViewId: 83, title: 'Tabled', table: 'Orders' },
+    ]);
+    // a table's filter has no range of its own, and is not a whole-tab filter
+    expect(out.sheets[1].basicFilter).toEqual({ table: 'Entries' });
+  });
+
+  it('omits filter fields when the tab has none', async () => {
+    stubMetadata([{ title: 'Sales', rows: 3000, cols: 26 }]);
+    const out = payload(await runMeta({ spreadsheet_id: 'abc' }));
+    expect(out.sheets[0].basicFilter).toBeUndefined();
+    expect(out.sheets[0].filterViews).toBeUndefined();
+  });
+
   it('returns per-tab dimensions without an extra API call', async () => {
     stubMetadata([{ title: 'Sales', rows: 3000, cols: 26 }]);
     const out = payload(await runMeta({ spreadsheet_id: 'abc' }));
@@ -517,7 +569,7 @@ describe('get_metadata structure', () => {
 });
 
 describe('tool namespace', () => {
-  it('exposes every tool from all four modules with no name collisions', () => {
+  it('exposes every tool from every module with no name collisions', () => {
     // The modules are merged by spread, so a name defined twice would silently
     // overwrite and one tool would vanish from the server. TypeScript does not
     // catch it: an intersection with a duplicate key is a valid type.
@@ -526,6 +578,8 @@ describe('tool namespace', () => {
       ...Object.keys(writeTools),
       ...Object.keys(formatTools),
       ...Object.keys(chartTools),
+      ...Object.keys(structureTools),
+      ...Object.keys(filterTools),
     ];
     expect(new Set(names).size).toBe(names.length);
     expect(Object.keys(tools)).toHaveLength(names.length);
