@@ -104,7 +104,7 @@ export interface GridRange extends Partial<GridRangeBounds> {
 }
 
 export interface Target {
-  sheetName: string;
+  tab: GridTab;
   /** Just `{ sheetId }` when the target is the whole tab, as Google reads it. */
   grid: GridRange;
   /** How messages name it: `A1:D5 of "Data"`, or `"Data"` for the whole tab. */
@@ -118,26 +118,23 @@ export interface RangeTarget extends Target {
   grid: GridRange & GridRangeBounds;
 }
 
-/** A bounded bare A1 range on `sheetName`, as the GridRange a batchUpdate request wants. */
-export function rangeTarget(
-  tabs: Tab[],
-  sheetName: string,
-  range: string,
-  paramName = 'range',
-  sheetParam: string | null = 'sheet_name',
-): RangeTarget {
-  const a1 = assertBareA1Range(range, paramName, sheetParam);
-  const tab = findGridTab(tabs, sheetName);
+/** `what` is the message's subject and verb, e.g. `range A1:D50 runs`. */
+export function assertWithinGrid(bounds: GridRangeBounds, tab: GridTab, what: string): void {
+  if (bounds.endRowIndex > tab.size.rowCount || bounds.endColumnIndex > tab.size.columnCount) {
+    throw new Error(`${what} past the edge of "${tab.title}", which spans ${gridSpan(tab)}`);
+  }
+}
+
+/** A range already checked by assertBareA1Range, as the GridRange on `tab` a batchUpdate request wants. */
+export function rangeTarget(a1: string, tab: GridTab, paramName = 'range'): RangeTarget {
   const bounds = parseA1Range(a1);
   // Google rejects a range starting past the grid but silently clamps one ending past it
-  if (bounds.endRowIndex > tab.size.rowCount || bounds.endColumnIndex > tab.size.columnCount) {
-    throw new Error(`${paramName} ${a1} runs past the edge of "${sheetName}", which spans ${gridSpan(tab)}`);
-  }
+  assertWithinGrid(bounds, tab, `${paramName} ${a1} runs`);
   return {
-    sheetName,
+    tab,
     a1,
     grid: { sheetId: tab.sheetId, ...bounds },
-    label: `${a1} of "${sheetName}"`,
+    label: `${a1} of "${tab.title}"`,
     columns: { startColumnIndex: bounds.startColumnIndex, endColumnIndex: bounds.endColumnIndex },
   };
 }
@@ -146,7 +143,7 @@ export function rangeTarget(
 export function gridTarget(tab: GridTab, grid: GridRange): Target {
   const a1 = describeFilterRange(grid, tab.size);
   return {
-    sheetName: tab.title,
+    tab,
     grid,
     label: a1 ? `${a1} of "${tab.title}"` : `"${tab.title}"`,
     columns: {
@@ -158,9 +155,9 @@ export function gridTarget(tab: GridTab, grid: GridRange): Target {
 
 /** A bounded range when one is given, else the whole of `sheetName`. */
 export function tabOrRangeTarget(tabs: Tab[], sheetName: string, range: string | undefined): Target {
-  if (range !== undefined) return rangeTarget(tabs, sheetName, range);
+  const a1 = range === undefined ? undefined : assertBareA1Range(range);
   const tab = findGridTab(tabs, sheetName);
-  return gridTarget(tab, { sheetId: tab.sheetId });
+  return a1 === undefined ? gridTarget(tab, { sheetId: tab.sheetId }) : rangeTarget(a1, tab);
 }
 
 export async function resolveGridRange(
@@ -168,7 +165,7 @@ export async function resolveGridRange(
   sheetName: string,
   range: string,
   accessToken: string,
-  paramName = 'range',
 ): Promise<RangeTarget> {
-  return rangeTarget(await listTabs(spreadsheetId, accessToken), sheetName, range, paramName);
+  const tabs = await listTabs(spreadsheetId, accessToken);
+  return rangeTarget(assertBareA1Range(range), findGridTab(tabs, sheetName));
 }

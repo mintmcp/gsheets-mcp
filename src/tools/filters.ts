@@ -5,7 +5,7 @@
 
 import { z } from 'zod';
 import { ApiError, toolResponse } from '../lib/errors.js';
-import { columnIndexToLetter } from '../lib/a1.js';
+import { assertBareA1Range, columnIndexToLetter } from '../lib/a1.js';
 import {
   findGridTab,
   listTabs,
@@ -15,8 +15,8 @@ import {
   tabOrRangeTarget,
   toTab,
   type GridRange,
+  type GridTab,
   type RawSheet as RawTabSheet,
-  type Tab,
   type Target,
 } from '../lib/tabs.js';
 import { applyBatchUpdate } from '../lib/batch.js';
@@ -64,15 +64,14 @@ const updateFilterViewInputs = {
 };
 
 /**
- * The body a basic filter and a filter view share. Column letters are checked
- * against the target's range, since Google's answer to an out-of-range column
- * is a bare 400.
+ * The specs a basic filter and a filter view share, for whichever of criteria
+ * and sort keys were passed. Column letters are checked against the target's
+ * range, since Google's answer to an out-of-range column is a bare 400.
  */
-function filterBody(target: Target, criteria?: FilterCriterion[], sortBy?: SortKey[]) {
+function filterSpecs(target: Target, criteria?: FilterCriterion[], sortBy?: SortKey[]) {
   return {
-    range: target.grid,
-    ...(sortBy && { sortSpecs: buildSortSpecs(sortBy, target.columns, target.label) }),
     ...(criteria && { filterSpecs: buildFilterSpecs(criteria, target.columns, target.label) }),
+    ...(sortBy && { sortSpecs: buildSortSpecs(sortBy, target.columns, target.label) }),
   };
 }
 
@@ -84,7 +83,7 @@ interface RawView extends FilterViewResource {
 interface RawSheet extends RawTabSheet {
   basicFilter?: BasicFilterResource;
   filterViews?: RawView[];
-  tables?: TableResource[];
+  tables?: Array<Pick<TableResource, 'tableId' | 'range'>>;
 }
 
 interface RawSpreadsheet {
@@ -93,9 +92,9 @@ interface RawSpreadsheet {
 }
 
 interface ExistingView {
-  tabs: Tab[];
-  /** The view's tab and current range, to check new columns against. */
-  target: Target;
+  tab: GridTab;
+  /** What it covers now; absent when Google did not return the named range or table it follows. */
+  scope?: GridRange;
   title: string;
   /** The named range or table the view follows instead of a range of its own, if any. */
   backing?: 'namedRangeId' | 'tableId';
@@ -119,10 +118,10 @@ async function findFilterView(spreadsheetId: string, filterViewId: number, acces
     const backing = filterBacking(view);
     const scope = backing.kind === 'namedRangeId' ? namedRanges.find((n) => n.namedRangeId === backing.id)?.range
       : backing.kind === 'tableId' ? tables.find((t) => t.tableId === backing.id)?.range
-        : backing.range;
+        : backing.range ?? { sheetId: tab.sheetId };
     return {
-      tabs,
-      target: gridTarget(tab, scope ?? { sheetId: tab.sheetId }),
+      tab,
+      ...(scope && { scope }),
       title: view.title,
       ...(backing.kind !== 'range' && { backing: backing.kind }),
       criteriaColumns: (view.filterSpecs ?? []).map((s) => s.columnIndex),
@@ -192,7 +191,7 @@ export const filterTools = {
         schema: filterInputs,
         handler: async (args, accessToken) => {
           const target = tabOrRangeTarget(await listTabs(args.spreadsheet_id, accessToken), args.sheet_name, args.range);
-          await applyFilterRequest(args.spreadsheet_id, { setBasicFilter: { filter: filterBody(target, args.criteria) } }, accessToken, { sheetName: target.sheetName });
+          await applyFilterRequest(args.spreadsheet_id, { setBasicFilter: { filter: { range: target.grid, ...filterSpecs(target, args.criteria) } } }, accessToken, { sheetName: target.tab.title });
           return toolResponse({
             id: args.spreadsheet_id,
             message: `Basic filter set on ${target.label}`,
@@ -235,9 +234,9 @@ export const filterTools = {
           const target = tabOrRangeTarget(await listTabs(args.spreadsheet_id, accessToken), args.sheet_name, args.range);
           const reply = await applyFilterRequest<{ addFilterView?: { filter?: { filterViewId?: number } } }>(
             args.spreadsheet_id,
-            { addFilterView: { filter: { title: args.title, ...filterBody(target, args.criteria, args.sort_by) } } },
+            { addFilterView: { filter: { title: args.title, range: target.grid, ...filterSpecs(target, args.criteria, args.sort_by) } } },
             accessToken,
-            { sheetName: target.sheetName, title: args.title },
+            { sheetName: target.tab.title, title: args.title },
           );
           const filterViewId = reply?.addFilterView?.filter?.filterViewId;
           if (filterViewId === undefined) throw new Error('Google created the filter view but returned no id for it');
@@ -264,28 +263,32 @@ export const filterTools = {
           if (passed.length === 0) throw new Error('Pass at least one of title, range, criteria or sort_by');
           const view = await findFilterView(spreadsheet_id, filter_view_id, accessToken);
           // the view stays on its tab, so no sheet argument is offered
-          const target = range === undefined ? view.target : rangeTarget(view.tabs, view.target.sheetName, range, 'range', null);
-          if (range !== undefined) assertKeptColumnsFit(view, target, { criteria: criteria !== undefined, sort: sort_by !== undefined });
+          const moved = range === undefined ? undefined : rangeTarget(assertBareA1Range(range, 'range', null), view.tab);
+          if (moved) assertKeptColumnsFit(view, moved, { criteria: criteria !== undefined, sort: sort_by !== undefined });
+          if (!moved && !view.scope && (criteria?.length || sort_by?.length)) {
+            throw new Error(`Filter view "${view.title}" follows a named range or table that could not be found; pass range along with criteria or sort_by`);
+          }
+          // with no scope only [] is left to write, which names no columns to check
+          const target = moved ?? gridTarget(view.tab, view.scope ?? { sheetId: view.tab.sheetId });
           const patch = {
             ...(title !== undefined && { title }),
-            ...(range !== undefined && { range: target.grid }),
-            ...(criteria !== undefined && { filterSpecs: buildFilterSpecs(criteria, target.columns, target.label) }),
-            ...(sort_by !== undefined && { sortSpecs: buildSortSpecs(sort_by, target.columns, target.label) }),
+            ...(moved && { range: moved.grid }),
+            ...filterSpecs(target, criteria, sort_by),
           };
           const changed = Object.keys(patch);
           // a view holds one of a range, a named range or a table, so moving
           // one onto a plain range has to clear its backing in the same write
-          const fields = range !== undefined && view.backing ? [...changed, view.backing] : changed;
+          const fields = moved && view.backing ? [...changed, view.backing] : changed;
 
           await applyFilterRequest(spreadsheet_id, {
             updateFilterView: { filter: { filterViewId: filter_view_id, ...patch }, fields: fields.join(',') },
-          }, accessToken, { sheetName: target.sheetName, title });
+          }, accessToken, { sheetName: view.tab.title, title });
           const newTitle = title ?? view.title;
           return toolResponse({
             id: spreadsheet_id,
             filterViewId: filter_view_id,
             title: newTitle,
-            message: `Filter view "${newTitle}" on "${target.sheetName}" updated (${passed.join(', ')})`,
+            message: `Filter view "${newTitle}" on "${view.tab.title}" updated (${passed.join(', ')})`,
           });
         },
       }),
@@ -303,7 +306,7 @@ export const filterTools = {
           await applyBatchUpdate(spreadsheet_id, [{ deleteFilterView: { filterId: filter_view_id } }], accessToken);
           return toolResponse({
             id: spreadsheet_id,
-            message: `Filter view "${view.title}" deleted from "${view.target.sheetName}"`,
+            message: `Filter view "${view.title}" deleted from "${view.tab.title}"`,
           });
         },
       }),

@@ -34,7 +34,11 @@ function stubSheets(replies: unknown[] = [{}]) {
         sheets: [
           { properties: { sheetId: 11, title: 'Data', index: 0, gridProperties: { rowCount: 1000, columnCount: 26 } } },
           { properties: { sheetId: 22, title: 'Other', index: 1, gridProperties: { rowCount: 1000, columnCount: 26 } } },
-          { properties: { sheetId: 33, title: 'Notes', index: 2, gridProperties: { rowCount: 1000, columnCount: 26 } } },
+          {
+            properties: { sheetId: 33, title: 'Notes', index: 2, gridProperties: { rowCount: 1000, columnCount: 26 } },
+            // returned only when asked for, as Google does
+            ...(url.includes(',merges)') && { merges: [{ sheetId: 33, startRowIndex: 1, endRowIndex: 3, startColumnIndex: 1, endColumnIndex: 4 }] }),
+          },
           { properties: { sheetId: 44, title: 'Archive', index: 3, gridProperties: { rowCount: 1000, columnCount: 26 } } },
           { properties: { sheetId: 55, title: 'Chart1', index: 4, sheetType: 'OBJECT' } },
         ],
@@ -185,6 +189,22 @@ describe('grid edge and limits', () => {
     expect(writes).toHaveLength(0);
     await call('copy_formatting', { spreadsheet_id: 's', source_sheet_name: 'Data', source_range: 'A1:A2', target_sheet_name: 'Other', target_range: 'B999' });
     expect(writes).toHaveLength(1);
+  });
+
+  it('refuses a source touching merged cells, which would merge the target and erase its values', async () => {
+    const writes = stubSheets();
+    const copy = (source_sheet_name: string, source_range: string, target_sheet_name: string) =>
+      call('copy_formatting', { spreadsheet_id: 's', source_sheet_name, source_range, target_sheet_name, target_range: 'A10' });
+    for (const range of ['B2:D3', 'A1:B2', 'C3', 'D3:F9', 'A1:Z50']) {
+      expect(error(await copy('Notes', range, 'Data'))).toBe(
+        `source_range ${range} of "Notes" includes merged cells (B2:D3); copying them would merge the target and could erase values there, so pass a source without merged cells`,
+      );
+    }
+    expect(writes).toHaveLength(0);
+    // cells touching the merge on each side, and the same cells on another tab
+    for (const range of ['A1:D1', 'A2:A3', 'E2:E3', 'B4:D4']) await copy('Notes', range, 'Data');
+    await copy('Data', 'B2:D3', 'Notes');
+    expect(writes).toHaveLength(5);
   });
 
   it('refuses a tab name with nothing visible in it', () => {

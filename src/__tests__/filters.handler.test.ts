@@ -23,6 +23,7 @@ const VIEWS = [
   { filterViewId: 78, title: 'Whole tab', range: { sheetId: 11 } },
   { filterViewId: 79, title: 'Pricing', namedRangeId: 'nr1' },
   { filterViewId: 80, title: 'Orders view', tableId: 't1' },
+  { filterViewId: 82, title: 'Orphan', tableId: 'gone' },
   { filterViewId: 81, title: 'From B2', range: { sheetId: 11, startRowIndex: 1, startColumnIndex: 1 } },
 ];
 
@@ -313,6 +314,31 @@ describe('add_filter_view and delete_filter_view', () => {
 });
 
 describe('update_filter_view', () => {
+  it('still repairs, renames and deletes a view whose table is missing, but will not guess its bounds', async () => {
+    const writes = stubSheets();
+    const refused = await call('update_filter_view', { spreadsheet_id: 's', filter_view_id: 82, criteria: [{ column: 'F', hidden_values: ['x'] }] });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain('could not be found; pass range along with criteria or sort_by');
+    expect(writes).toHaveLength(0);
+
+    await call('update_filter_view', { spreadsheet_id: 's', filter_view_id: 82, title: 'Kept' });
+    await call('update_filter_view', { spreadsheet_id: 's', filter_view_id: 82, range: 'A1:B9', criteria: [{ column: 'A', hidden_values: ['x'] }] });
+    await call('update_filter_view', { spreadsheet_id: 's', filter_view_id: 82, criteria: [], sort_by: [] });
+    await call('delete_filter_view', { spreadsheet_id: 's', filter_view_id: 82 });
+    expect(writes.map((w) => w.requests[0].updateFilterView?.fields ?? 'delete'))
+      .toEqual(['title', 'range,filterSpecs,tableId', 'filterSpecs,sortSpecs', 'delete']);
+  });
+
+  it('reports a bad criteria column before a bad sort column, as add_filter_view does', async () => {
+    stubSheets();
+    const bad = { spreadsheet_id: 's', range: 'A1:B9', criteria: [{ column: 'ZZ', hidden_values: ['x'] }], sort_by: [{ column: 'ZY' }] };
+    const results = [
+      await call('add_filter_view', { ...bad, sheet_name: 'Data', title: 'New' }),
+      await call('update_filter_view', { ...bad, filter_view_id: 77 }),
+    ];
+    for (const res of results) expect(res.content[0].text).toContain('criteria column ZZ is outside A1:B9');
+  });
+
   it('refuses a sheet prefix on the range without pointing at a sheet argument it lacks', async () => {
     stubSheets();
     const res = await call('update_filter_view', { spreadsheet_id: 's', filter_view_id: 77, range: 'Other!A1:B2' });

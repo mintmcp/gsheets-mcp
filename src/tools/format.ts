@@ -6,8 +6,8 @@
 import { z } from 'zod';
 import { toolResponse } from '../lib/errors.js';
 import { parseColor } from '../lib/color.js';
-import { findGridTab, gridSpan, listTabs, rangeTarget, resolveGridRange, type RangeTarget, type Tab } from '../lib/tabs.js';
-import { gridRangeToA1 } from '../lib/a1.js';
+import { assertWithinGrid, findGridTab, rangeTarget, readTabs, resolveGridRange, toTab, type GridRange, type RangeTarget, type RawSheet } from '../lib/tabs.js';
+import { assertBareA1Range, describeGridRange, gridRangeToA1 } from '../lib/a1.js';
 import { applyBatchUpdate } from '../lib/batch.js';
 import { editTool, spreadsheetIdSchema, sheetNameSchema, boundedRangeSchema, idAndMessage } from './common.js';
 
@@ -15,8 +15,7 @@ import { editTool, spreadsheetIdSchema, sheetNameSchema, boundedRangeSchema, idA
  * A target smaller than the source still receives the whole source block, and
  * Google silently grows the tab when that block runs past its edge.
  */
-function assertPasteFits(tabs: Tab[], source: RangeTarget, target: RangeTarget): void {
-  const tab = findGridTab(tabs, target.sheetName);
+function assertPasteFits(source: RangeTarget, target: RangeTarget): void {
   const { grid: t } = target;
   const { grid: src } = source;
   const pasted = {
@@ -25,9 +24,20 @@ function assertPasteFits(tabs: Tab[], source: RangeTarget, target: RangeTarget):
     startColumnIndex: t.startColumnIndex,
     endColumnIndex: t.startColumnIndex + Math.max(t.endColumnIndex - t.startColumnIndex, src.endColumnIndex - src.startColumnIndex),
   };
-  if (pasted.endRowIndex > tab.size.rowCount || pasted.endColumnIndex > tab.size.columnCount) {
+  assertWithinGrid(pasted, target.tab, `Pasting ${source.a1} at ${target.a1} would cover ${gridRangeToA1(pasted)},`);
+}
+
+/**
+ * Google counts merges as formatting: pasting one merges the target cells too
+ * and erases every value there but the top-left one.
+ */
+function assertNoMerges(source: RangeTarget, merges: GridRange[]): void {
+  const { grid } = source;
+  const merged = merges.find((m) => (m.startRowIndex ?? 0) < grid.endRowIndex && (m.endRowIndex ?? Infinity) > grid.startRowIndex
+    && (m.startColumnIndex ?? 0) < grid.endColumnIndex && (m.endColumnIndex ?? Infinity) > grid.startColumnIndex);
+  if (merged) {
     throw new Error(
-      `Pasting ${source.a1} at ${target.a1} would cover ${gridRangeToA1(pasted)}, past the edge of "${target.sheetName}", which spans ${gridSpan(tab)}`,
+      `source_range ${source.label} includes merged cells (${describeGridRange(merged)}); copying them would merge the target and could erase values there, so pass a source without merged cells`,
     );
   }
 }
@@ -136,14 +146,16 @@ export const formatTools = {
       }),
 
       copy_formatting: editTool({
-        description: 'Copy the formatting of one range onto another, like Paste special > Format only: colors, fonts, borders, alignment and number formats are copied; the target keeps its values, formulas and data validation, and conditional formatting rules are not included. Both ranges are bounded bare A1 ranges in the same spreadsheet, on the same tab or different ones. A target larger than the source repeats the source pattern when its height and width are multiples of the source\'s (e.g. one formatted row onto a hundred rows). A target smaller than the source, such as a single cell, still receives the whole source block, anchored at its top-left cell; a paste that would run past the edge of the target tab is refused.',
+        description: 'Copy the formatting of one range onto another, like Paste special > Format only: colors, fonts, borders, alignment and number formats are copied; the target keeps its values, formulas and data validation, and conditional formatting rules are not included. A source containing merged cells is refused, because Google would merge the target too, which can erase values there; a merged target is unmerged. Both ranges are bounded bare A1 ranges in the same spreadsheet, on the same tab or different ones. A target larger than the source repeats the source pattern when its height and width are multiples of the source\'s (e.g. one formatted row onto a hundred rows). A target smaller than the source, such as a single cell, still receives the whole source block, anchored at its top-left cell; a paste that would run past the edge of the target tab is refused.',
         outputSchema: idAndMessage,
         schema: copyFormattingInputs,
         handler: async ({ spreadsheet_id, source_sheet_name, source_range, target_sheet_name, target_range }, accessToken) => {
-          const tabs = await listTabs(spreadsheet_id, accessToken);
-          const source = rangeTarget(tabs, source_sheet_name, source_range, 'source_range', 'source_sheet_name');
-          const target = rangeTarget(tabs, target_sheet_name ?? source_sheet_name, target_range, 'target_range', 'target_sheet_name');
-          assertPasteFits(tabs, source, target);
+          const { sheets = [] } = await readTabs<{ sheets?: Array<RawSheet & { merges?: GridRange[] }> }>(spreadsheet_id, { sheets: 'merges' }, accessToken);
+          const tabs = sheets.map((s) => toTab(s.properties));
+          const source = rangeTarget(assertBareA1Range(source_range, 'source_range', 'source_sheet_name'), findGridTab(tabs, source_sheet_name), 'source_range');
+          const target = rangeTarget(assertBareA1Range(target_range, 'target_range', 'target_sheet_name'), findGridTab(tabs, target_sheet_name ?? source_sheet_name), 'target_range');
+          assertPasteFits(source, target);
+          assertNoMerges(source, sheets.find((s) => s.properties.sheetId === source.tab.sheetId)?.merges ?? []);
           await applyBatchUpdate(spreadsheet_id, [{
             copyPaste: {
               source: source.grid,

@@ -49,7 +49,7 @@ function optionalRange(range: Partial<GridRangeBounds> | undefined, size: GridSi
 interface RawTab extends RawSheet {
   basicFilter?: BasicFilterResource;
   filterViews?: FilterViewResource[];
-  tables?: TableResource[];
+  tables?: Array<Pick<TableResource, 'tableId' | 'name'>>;
 }
 
 /**

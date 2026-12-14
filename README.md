@@ -91,15 +91,18 @@ Notable behaviors:
 - **Bounded A1 only.** `update_range`, `format_cells`, `clear_values`, and
   `clear_formatting` reject sheet-qualified strings (`"Sheet1!A1:C3"`) and
   open-ended forms (`"A:C"`, `"1:3"`, `"A1:C"`). Pass the tab via the
-  `sheet_name` argument and an `"A1"` or `"A1:C3"` style range.
+  `sheet_name` argument and an `"A1"` or `"A1:C3"` style range. The format and
+  filter tools also refuse a range running past the edge of the tab.
 - **Dedicated tools, no raw `batchUpdate`.** Tab, copy-formatting and filter
   edits are each one Sheets `batchUpdate` request behind a typed tool, so a
   caller never builds request JSON. `update_sheet` renames and moves a tab;
   `copy_formatting` is `copyPaste` with `PASTE_FORMAT`, and a target bigger
-  than the source tiles it. Filter criteria name columns by letter and are
-  checked against the filter's range, and each condition's value count, before
-  sending. `get_metadata` reports each tab's basic filter and filter views,
-  with the ids `update_filter_view` and `delete_filter_view` take.
+  than the source tiles it. It refuses a source containing merged cells, since
+  Google would merge the target too, which can erase values there. Filter
+  criteria name columns by letter and are checked against the filter's range,
+  and each condition's value count, before sending. `get_metadata` reports each
+  tab's basic filter and filter views, with the ids `update_filter_view` and
+  `delete_filter_view` take.
 - **Hex colors.** `format_cells` accepts `"#FF0000"` or `"#F00"` for any
   color field, in addition to the Sheets API's native
   `{red, green, blue}` float-0..1 object.
