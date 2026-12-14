@@ -8,7 +8,8 @@ import { withGoogleAuth as requirePermissionSecure } from '../auth.js';
 import { wrapHandler, toolResponse } from '../lib/errors.js';
 import { quoteSheetName, assertBareA1Range, assertSingleCell, parseA1Range } from '../lib/a1.js';
 import { padRaggedRows } from '../lib/grid.js';
-import { makeDriveRequest, makeSheetsRequest, getSheetId } from '../lib/google.js';
+import { makeDriveRequest, makeSheetsRequest } from '../lib/google.js';
+import { getSheetId } from '../lib/tabs.js';
 import {
   nativeOnly,
   fetchDriveFileMeta,

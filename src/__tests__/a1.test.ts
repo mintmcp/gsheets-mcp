@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   assertBareA1Range,
+  closeAtGridEdge,
+  describeGridRange,
   assertSingleCell,
   parseA1Range,
   columnLetterToIndex,
@@ -170,5 +172,34 @@ describe('a1Range', () => {
 
   it('produces a single-cell range when the corners match', () => {
     expect(a1Range(0, 7, 0, 7)).toBe('A7:A7');
+  });
+});
+
+describe('describeGridRange', () => {
+  it('spells a fully bounded range as cells', () => {
+    expect(describeGridRange({ startRowIndex: 1, endRowIndex: 10, startColumnIndex: 1, endColumnIndex: 4 })).toBe('B2:D10');
+    expect(describeGridRange({ startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 1 })).toBe('A1:A1');
+  });
+
+  it('spells whole rows and whole columns in their A1 forms', () => {
+    expect(describeGridRange({ startRowIndex: 0, endRowIndex: 3 })).toBe('1:3');
+    expect(describeGridRange({ startColumnIndex: 0, endColumnIndex: 3 })).toBe('A:C');
+  });
+
+  it('keeps the start cell when an open range starts mid-sheet', () => {
+    expect(describeGridRange({ startRowIndex: 1, startColumnIndex: 1, endColumnIndex: 4 })).toBe('B2:D');
+    expect(describeGridRange({ startRowIndex: 1, endRowIndex: 3, startColumnIndex: 1 })).toBe('B2:3');
+  });
+
+  it('has no spelling for the whole sheet', () => {
+    expect(describeGridRange({})).toBeUndefined();
+    expect(describeGridRange({ startRowIndex: 1, startColumnIndex: 1 })).toBeUndefined();
+  });
+
+  it('closes a mid-sheet range open both ways at the grid edge, and leaves others alone', () => {
+    const size = { rowCount: 100, columnCount: 6 };
+    expect(closeAtGridEdge({ startRowIndex: 1, startColumnIndex: 1 }, size)).toEqual({ startRowIndex: 1, startColumnIndex: 1, endRowIndex: 100, endColumnIndex: 6 });
+    expect(closeAtGridEdge({}, size)).toEqual({});
+    expect(closeAtGridEdge({ startRowIndex: 1, startColumnIndex: 1, endColumnIndex: 4 }, size)).toEqual({ startRowIndex: 1, startColumnIndex: 1, endColumnIndex: 4 });
   });
 });

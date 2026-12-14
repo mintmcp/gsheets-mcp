@@ -4,24 +4,60 @@
  */
 
 import { z } from 'zod';
-import { withGoogleAuth as requirePermissionSecure } from '../auth.js';
-import { wrapHandler, toolResponse } from '../lib/errors.js';
-import { assertBareA1Range, parseA1Range } from '../lib/a1.js';
+import { toolResponse } from '../lib/errors.js';
 import { parseColor } from '../lib/color.js';
-import { makeSheetsRequest, getSheetId } from '../lib/google.js';
-import { nativeOnly } from '../lib/office.js';
+import { assertWithinGrid, findGridTab, rangeTarget, readTabs, resolveGridRange, toTab, type GridRange, type RangeTarget, type RawSheet } from '../lib/tabs.js';
+import { assertBareA1Range, describeGridRange, gridRangeToA1 } from '../lib/a1.js';
+import { applyBatchUpdate } from '../lib/batch.js';
+import { editTool, spreadsheetIdSchema, sheetNameSchema, boundedRangeSchema, idAndMessage } from './common.js';
+
+/**
+ * A target smaller than the source still receives the whole source block, and
+ * Google silently grows the tab when that block runs past its edge.
+ */
+function assertPasteFits(source: RangeTarget, target: RangeTarget): void {
+  const { grid: t } = target;
+  const { grid: src } = source;
+  const pasted = {
+    startRowIndex: t.startRowIndex,
+    endRowIndex: t.startRowIndex + Math.max(t.endRowIndex - t.startRowIndex, src.endRowIndex - src.startRowIndex),
+    startColumnIndex: t.startColumnIndex,
+    endColumnIndex: t.startColumnIndex + Math.max(t.endColumnIndex - t.startColumnIndex, src.endColumnIndex - src.startColumnIndex),
+  };
+  assertWithinGrid(pasted, target.tab, `Pasting ${source.a1} at ${target.a1} would cover ${gridRangeToA1(pasted)},`);
+}
+
+/**
+ * Google counts merges as formatting: pasting one merges the target cells too
+ * and erases every value there but the top-left one.
+ */
+function assertNoMerges(source: RangeTarget, merges: GridRange[]): void {
+  const { grid } = source;
+  const merged = merges.find((m) => (m.startRowIndex ?? 0) < grid.endRowIndex && (m.endRowIndex ?? Infinity) > grid.startRowIndex
+    && (m.startColumnIndex ?? 0) < grid.endColumnIndex && (m.endColumnIndex ?? Infinity) > grid.startColumnIndex);
+  if (merged) {
+    throw new Error(
+      `source_range ${source.label} includes merged cells (${describeGridRange(merged)}); copying them would merge the target and could erase values there, so pass a source without merged cells`,
+    );
+  }
+}
+
+const copyFormattingInputs = {
+  spreadsheet_id: spreadsheetIdSchema,
+  source_sheet_name: z.string().describe('Tab the formatting is copied from'),
+  source_range: z.string().describe('Bounded A1 range to copy formatting from, e.g. "A1:D1"'),
+  target_sheet_name: z.string().optional().describe('Tab to paste onto. Defaults to source_sheet_name.'),
+  target_range: z.string().describe('Bounded A1 range to paste formatting onto, e.g. "A2:D100", or its top-left cell'),
+};
 
 export const formatTools = {
-      format_cells: {
+      format_cells: editTool({
         description: 'Apply formatting uniformly to every cell in a range (the same `format` object is applied to all cells — there is no per-cell variation in a single call; call this tool multiple times with different ranges to vary formatting). Pass `range` as a bounded bare A1 range — either "A1" or "A1:C3". Whole-column ("A:C") and whole-row ("1:3") forms are not supported. Do NOT include a sheet prefix; use the `sheet_name` argument for that. Supports background color, text formatting (bold, italic, font size, font family, foreground color), horizontal/vertical alignment, wrap strategy, and number format. Colors accept either hex strings (e.g. "#FF0000", "#F00") or {red,green,blue} float objects (0..1). Use clear_formatting to reset styling.',
-        outputSchema: {
-          id: z.string(),
-          message: z.string(),
-        },
+        outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: z.string().describe('Google Sheets spreadsheet ID'),
-          sheet_name: z.string().describe('Name of the sheet tab'),
-          range: z.string().describe('Bounded A1 range: "A1" or "A1:C3". Whole-column/whole-row forms are not supported.'),
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
           format: z.object({
             backgroundColor: z.union([
               z.string(),
@@ -54,12 +90,8 @@ export const formatTools = {
             }).optional().describe('Number format'),
           }).describe('Formatting options to apply'),
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range, format }: any, context: any) => {
-          const { accessToken } = context;
-
-          const cleanRange = assertBareA1Range(range);
-          const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
-          const gridRange = parseA1Range(cleanRange);
+        handler: async ({ spreadsheet_id, sheet_name, range, format }, accessToken) => {
+          const { label, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
 
           const cellFormat: any = {};
           const fields: string[] = [];
@@ -102,80 +134,63 @@ export const formatTools = {
             throw new Error('format must include at least one of: backgroundColor, textFormat, horizontalAlignment, verticalAlignment, wrapStrategy, numberFormat');
           }
 
-          await makeSheetsRequest(
-            `/${encodeURIComponent(spreadsheet_id)}:batchUpdate`,
-            accessToken,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                requests: [{
-                  repeatCell: {
-                    range: {
-                      sheetId,
-                      ...gridRange,
-                    },
-                    cell: {
-                      userEnteredFormat: cellFormat,
-                    },
-                    fields: fields.join(','),
-                  },
-                }],
-              }),
-            }
-          );
+          await applyBatchUpdate(spreadsheet_id, [{
+            repeatCell: { range: grid, cell: { userEnteredFormat: cellFormat }, fields: fields.join(',') },
+          }], accessToken);
 
           return toolResponse({
             id: spreadsheet_id,
-            message: `Formatting applied to ${cleanRange}`,
+            message: `Formatting applied to ${label}`,
           });
-        }))),
-      },
+        },
+      }),
 
-      clear_formatting: {
+      copy_formatting: editTool({
+        description: 'Copy the formatting of one range onto another, like Paste special > Format only: colors, fonts, borders, alignment and number formats are copied; the target keeps its values, formulas and data validation, and conditional formatting rules are not included. A source containing merged cells is refused, because Google would merge the target too, which can erase values there; a merged target is unmerged. Both ranges are bounded bare A1 ranges in the same spreadsheet, on the same tab or different ones. A target larger than the source repeats the source pattern when its height and width are multiples of the source\'s (e.g. one formatted row onto a hundred rows). A target smaller than the source, such as a single cell, still receives the whole source block, anchored at its top-left cell; a paste that would run past the edge of the target tab is refused.',
+        outputSchema: idAndMessage,
+        schema: copyFormattingInputs,
+        handler: async ({ spreadsheet_id, source_sheet_name, source_range, target_sheet_name, target_range }, accessToken) => {
+          const { sheets = [] } = await readTabs<{ sheets?: Array<RawSheet & { merges?: GridRange[] }> }>(spreadsheet_id, { sheets: 'merges' }, accessToken);
+          const tabs = sheets.map((s) => toTab(s.properties));
+          const source = rangeTarget(assertBareA1Range(source_range, 'source_range', 'source_sheet_name'), findGridTab(tabs, source_sheet_name), 'source_range');
+          const target = rangeTarget(assertBareA1Range(target_range, 'target_range', 'target_sheet_name'), findGridTab(tabs, target_sheet_name ?? source_sheet_name), 'target_range');
+          assertPasteFits(source, target);
+          assertNoMerges(source, sheets.find((s) => s.properties.sheetId === source.tab.sheetId)?.merges ?? []);
+          await applyBatchUpdate(spreadsheet_id, [{
+            copyPaste: {
+              source: source.grid,
+              destination: target.grid,
+              pasteType: 'PASTE_FORMAT',
+              pasteOrientation: 'NORMAL',
+            },
+          }], accessToken);
+          return toolResponse({
+            id: spreadsheet_id,
+            message: `Formatting copied from ${source.label} to ${target.label}`,
+          });
+        },
+      }),
+
+      clear_formatting: editTool({
         description: 'Clear all formatting from a range, resetting cells to default appearance. Pass `range` as a bounded bare A1 range — either "A1" or "A1:C3". Whole-column ("A:C") and whole-row ("1:3") forms are not supported. Do NOT include a sheet prefix; use the `sheet_name` argument for that. Cell values are preserved. Use clear_values to clear cell contents instead.',
         destructiveHint: true,
-        outputSchema: {
-          id: z.string(),
-          message: z.string(),
-        },
+        outputSchema: idAndMessage,
         schema: {
-          spreadsheet_id: z.string().describe('Google Sheets spreadsheet ID'),
-          sheet_name: z.string().describe('Name of the sheet tab'),
-          range: z.string().describe('Bounded A1 range: "A1" or "A1:C3". Whole-column/whole-row forms are not supported.'),
+          spreadsheet_id: spreadsheetIdSchema,
+          sheet_name: sheetNameSchema,
+          range: boundedRangeSchema,
         },
-        handler: requirePermissionSecure("https://www.googleapis.com/auth/spreadsheets", wrapHandler(nativeOnly(async ({ spreadsheet_id, sheet_name, range }: any, context: any) => {
-          const { accessToken } = context;
+        handler: async ({ spreadsheet_id, sheet_name, range }, accessToken) => {
+          const { label, grid } = await resolveGridRange(spreadsheet_id, sheet_name, range, accessToken);
 
-          const cleanRange = assertBareA1Range(range);
-          const sheetId = await getSheetId(spreadsheet_id, sheet_name, accessToken);
-          const gridRange = parseA1Range(cleanRange);
-
-          await makeSheetsRequest(
-            `/${encodeURIComponent(spreadsheet_id)}:batchUpdate`,
-            accessToken,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                requests: [{
-                  repeatCell: {
-                    range: {
-                      sheetId,
-                      ...gridRange,
-                    },
-                    cell: {
-                      userEnteredFormat: {},
-                    },
-                    fields: 'userEnteredFormat',
-                  },
-                }],
-              }),
-            }
-          );
+          await applyBatchUpdate(spreadsheet_id, [{
+            repeatCell: { range: grid, cell: { userEnteredFormat: {} }, fields: 'userEnteredFormat' },
+          }], accessToken);
 
           return toolResponse({
             id: spreadsheet_id,
-            message: `Formatting cleared from ${cleanRange}`,
+            message: `Formatting cleared from ${label}`,
           });
-        }))),
-      },
+        },
+      }),
 };
